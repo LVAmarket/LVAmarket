@@ -1055,6 +1055,7 @@ function addCart(id, opts={}, qty=1){
   const key=id+'|'+(opts.vid||'')+'|'+(opts.size||'')+'|'+(opts.color||'');
   const ex=cart.find(i=>i.key===key);
   if(ex) ex.qty+=qty; else cart.push({key,id,qty,opts});
+  bumpPop(id);
   saveCart(); toast('Товар добавлен в корзину 🛒');
 }
 function delItem(key){ cart=cart.filter(i=>i.key!==key); saveCart(); render(); }
@@ -1722,7 +1723,7 @@ window.addEventListener('keydown',e=>{
    СТРАНИЦЫ
    ===================================================== */
 function renderHome(){
-  const hits=P.filter(p=>!p.hidden&&['hit','sale','new'].includes(p.tag)).slice(0,8);
+  const hits=P.filter(p=>!p.hidden&&p.approved!==false).sort((a,b)=>popScore(b)-popScore(a));
   app.innerHTML=`
   <section class="hero">
     <div class="wrap">
@@ -1733,7 +1734,7 @@ function renderHome(){
           <p>Мы собираем на одной витрине проверенных российских производителей. Доставка по всей стране, оплата картой или по СБП, возврат без вопросов в течение 14 дней.</p>
           <div class="cta">
             <a class="btn btn-ghost" style="border-color:#fff;color:#fff" href="#/catalog">Перейти в каталог</a>
-            <a class="btn btn-dark" href="#/catalog?cat=kosmetika" style="background:#fff;color:#0e3b2e">Выбрать новинки</a>
+            <a class="btn btn-dark" href="#/catalog?cat=all&sort=new" style="background:#fff;color:#0e3b2e">Выбрать новинки</a>
           </div>
           <div class="facts">
             <div><b>4 500+</b><span>товаров в каталоге</span></div>
@@ -1747,7 +1748,7 @@ function renderHome(){
   </section>
 
   <section><div class="wrap">
-    <div class="sec-head"><h2>Популярные товары</h2><a class="link" href="#/catalog">Весь каталог →</a></div>
+    <div class="sec-head"><h2>Популярные товары</h2><a class="link" href="#/catalog?cat=all&sort=pop&q=">Весь каталог →</a></div>
     <div class="grid">${hits.map(cardHTML).join('')}</div>
   </div></section>
 
@@ -1787,7 +1788,7 @@ function cardHTML(p){
   const out=availableQty(p)<=0;
   return `<div class="card">
     <div class="ph ${p.gradCss.replace('background:','bg')}" style="${p.gradCss}">
-      ${p.img?`${p.e}<img class="phimg" src="${esc(p.img)}" alt="${esc(p.name)}" loading="lazy" onerror="this.remove()">`:p.e}
+      ${p.img?`${p.e}<img class="phimg" src="${esc(normalizeImageUrl(p.img))}" alt="${esc(p.name)}" loading="lazy" onerror="this.remove()">`:p.e}
       <button class="favbtn ${isFav(p.id)?'on':''}" onclick="toggleFav('${p.id}')" title="В избранное">${isFav(p.id)?'♥':'♡'}</button>
       ${p.tag?`<span class="tag${p.tag==='new'?' new':''}">${p.tag==='sale'?'−'+Math.round((1-p.price/p.old)*100)+'%':p.tag==='hit'?'ХИТ':'NEW'}</span>`:''}
       ${out?'<span class="tag">Закончился</span>':''}
@@ -1803,6 +1804,23 @@ function cardHTML(p){
   </div>`;
 }
 
+/* ---------- Счётчик популярности товаров ---------- */
+const POP_KEY='lva_product_popularity';
+let POP={};
+try{ POP=JSON.parse(localStorage.getItem(POP_KEY)||'{}')||{}; }catch(e){ POP={}; }
+try{ const oldPop=JSON.parse(localStorage.getItem('lva_pop_v1')||'null'); if(oldPop&&typeof oldPop==='object'){ Object.keys(oldPop).forEach(k=>{ POP[k]=(POP[k]||0)+(oldPop[k]||0); }); savePop(); localStorage.removeItem('lva_pop_v1'); } }catch(e){}
+function savePop(){ try{ localStorage.setItem(POP_KEY,JSON.stringify(POP)); }catch(e){} }
+function bumpPop(id,n){ if(!id) return; POP[id]=(POP[id]||0)+(n||1); savePop(); }
+function popScore(p){ if(!p) return 0; return (p.views||0)+(p.popularity||0)+(p.ordersCount||0)+(POP[p.id]||0); }
+let LAST_Q='';
+function countSearch(q){
+  if(!q){ LAST_Q=''; return; }
+  if(q===LAST_Q) return;
+  LAST_Q=q;
+  const sq=q.toLowerCase();
+  P.forEach(p=>{ if(!p.hidden&&(p.name.toLowerCase().includes(sq)||p.brand.toLowerCase().includes(sq))) bumpPop(p.id); });
+}
+
 /* ---------- Каталог ---------- */
 let state={cat:'all',sub:'',min:'',max:'',size:null,color:null,sort:'pop',q:'',seller:''};
 function renderCatalog(q){
@@ -1814,9 +1832,10 @@ function renderCatalog(q){
     if(state.sub&&!(cc&&cc.subs&&cc.subs[state.sub])) state.sub='';
   }
   if(q.sub!==undefined){ state.sub=q.sub||''; if(state.sub) state.cat=catOfSub(state.sub)||'all'; else if(state.cat!=='all'&&!CATS[state.cat]) state.cat='all'; }
-  if(q.q!==undefined) state.q=q.q||'';
+  if(q.q!==undefined){ state.q=q.q||''; countSearch(state.q); }
   if(q.seller!==undefined) state.seller=q.seller||'';
   else if(hasQ) state.seller='';
+  if(q.sort!==undefined) state.sort=['pop','asc','desc','new'].indexOf(q.sort)>=0?q.sort:'pop';
   const el=document.getElementById('q'); if(el && state.q) el.value=state.q;
   const list=applyFilters(P);
   const curCat=state.cat!=='all'?CATS[state.cat]:null;
@@ -1874,20 +1893,38 @@ function applyFilters(list){
   if(state.max!=='') list=list.filter(p=>p.price<=+state.max);
   if(state.size) list=list.filter(p=>p.sizes.includes(state.size));
   if(state.color) list=list.filter(p=>p.colors.includes(state.color));
+  if(state.sort==='pop') list=[...list].sort((a,b)=>popScore(b)-popScore(a));
   if(state.sort==='asc') list=[...list].sort((a,b)=>a.price-b.price);
   if(state.sort==='desc') list=[...list].sort((a,b)=>b.price-a.price);
-  if(state.sort==='new') list=[...list].sort((a,b)=>(b.tag==='new')-(a.tag==='new'));
+  if(state.sort==='new'){
+    const nt=p=>{ if(p&&p.createdAt){ const t=Date.parse(p.createdAt); if(!isNaN(t)) return t; } const m=/([0-9]+)/.exec(String(p&&p.id||'')); return m?+m[1]:null; };
+    list=[...list].reverse().sort((a,b)=>{ const ta=nt(a), tb=nt(b); if(ta!==null&&tb!==null) return tb-ta; if(ta!==null) return -1; if(tb!==null) return 1; return 0; });
+  }
   return list;
 }
-function setF(k,v){ state[k]=v; if(k==='cat') state.sub=''; if(k==='sub') state.cat=v?catOfSub(v)||state.cat:state.cat; route(); }
-function resetF(){ state={cat:'all',sub:'',min:'',max:'',size:null,color:null,sort:'pop',q:''}; route(); }
+function setF(k,v){
+  state[k]=v;
+  if(k==='cat') state.sub='';
+  if(k==='sub') state.cat=v?catOfSub(v)||state.cat:state.cat;
+  if(k==='sort'&&location.hash.startsWith('#/catalog')){
+    const parts0=location.hash.split('?');
+    const base=parts0[0], qp=parts0[1]||'';
+    const parts=qp.split('&').filter(x=>x&&!/^sort=/.test(x));
+    if(v&&v!=='pop') parts.push('sort='+encodeURIComponent(v));
+    const nh=base+(parts.length?'?'+parts.join('&'):'');
+    if(nh!==location.hash){ location.hash=nh; return; }
+  }
+  route();
+}
+function resetF(){ state={cat:'all',sub:'',min:'',max:'',size:null,color:null,sort:'pop',q:''}; LAST_Q=''; route(); }
 function applyPrice(){ state.min=document.getElementById('fmin').value; state.max=document.getElementById('fmax').value; route(); }
-document.getElementById('q').addEventListener('change',e=>{ state.q=e.target.value; if(!location.hash.startsWith('#/catalog')) location.hash='#/catalog?q='+encodeURIComponent(state.q); else route(); });
+document.getElementById('q').addEventListener('change',e=>{ state.q=e.target.value; countSearch(state.q); if(!location.hash.startsWith('#/catalog')) location.hash='#/catalog?q='+encodeURIComponent(state.q); else route(); });
 
 /* ---------- Карточка товара ---------- */
 function renderProduct(id){
   const p=getP(id);
   if(!p) return renderHome();
+  bumpPop(id);
   const ims=imgsOf(p);
   app.innerHTML=`
   <div class="wrap pagehead">
@@ -2005,7 +2042,7 @@ function pickVariant(btn){
   }
   const av=document.getElementById('pdAvail');
   if(av) av.textContent=variantAvail(v)>0?T('В наличии · отправим сегодня'):T('Нет в наличии');
-  if(v.img){ const idx=imgsOf(p).indexOf(v.img); if(idx>-1) galSet(idx); }
+  if(v.img){ const idx=imgsOf(p).indexOf(normalizeImageUrl(v.img)); if(idx>-1) galSet(idx); }
 }
 function selOpt(type,box){ const el=document.getElementById(box); if(!el) return undefined; const on=el.querySelector('.on'); return on?(on.dataset.s||on.dataset.c):undefined; }
 function addFromPage(id){
@@ -2034,7 +2071,7 @@ function renderCart(){
     <div>
       ${cart.map(i=>{const p=getP(i.id);const o=[i.opts.vg&&i.opts.vlabel?i.opts.vg+': '+i.opts.vlabel:'',i.opts.size,i.opts.color].filter(Boolean).join(' · ');return `
       <div class="citem">
-        <div class="mini" style="${p.gradCss}">${p.img?`<img src="${esc(p.img)}" alt="${esc(p.name)}" onerror="this.remove()">`:p.e}</div>
+        <div class="mini" style="${p.gradCss}">${p.img?`<img src="${esc(normalizeImageUrl(p.img))}" alt="${esc(p.name)}" onerror="this.remove()">`:p.e}</div>
         <div>
           <a class="cname" href="#/product/${p.id}" style="display:block">${esc(p.name)}</a>
           ${o?`<div style="font-size:13px;color:var(--muted)">${esc(o)}</div>`:''}
@@ -2391,6 +2428,7 @@ function prodFieldsHTML(d,isNew){
     <div><label class="fl">Размеры (через запятую, для одежды)</label><input class="pf-sizes" value="${esc((d.sizes||[]).join(', '))}"></div>
     <div><label class="fl">Фотографии — URL по одному в строке (первая строка — главное фото; кнопкой ★ можно назначить главное)</label><textarea class="pf-imgs" rows="2" placeholder="https://…" onchange="syncImgsTextarea(this.closest('.pf'),'${d.id}')">${esc(imgsOf(d).join('\n'))}</textarea>
       <div class="imgsbox pf-imgsbox" data-pid="${d.id}"></div>
+      <div style="color:var(--muted);font-size:12.5px;margin-top:4px">Поддерживаются прямые ссылки на фото и публичные ссылки Яндекс Диска (disk.yandex.ru / yadi.sk)</div>
       <label class="btn btn-ghost btn-sm uplbtn" style="margin-top:6px">📷 Загрузить с компьютера<input type="file" accept="image/*" multiple class="pf-imgfiles" onchange="addFilesImgs(this,'${d.id}')" style="display:none"></label></div>
     <div class="frow">
       <div class="field"><label class="fl">Остаток FBS (склад), шт.</label><input class="pf-stock" type="text" inputmode="numeric" value="${d.stock!==undefined?d.stock:''}"><div class="err">Остаток — целое число не меньше 0</div></div>
@@ -2421,7 +2459,7 @@ function readPF(root,pid){
     tag:g('tag')||null, price:parsePrice(g('price')),
     old:g('old')===''?null:parsePrice(g('old')),
     e:g('e')||'🛍️', colors:list('colors'), sizes:list('sizes'), desc:g('desc'), usage:g('usage'),
-    imgs:(FORM_IMGS[pid]||[]).slice(), stock:stockRaw===''?undefined:parseInt(stockRaw,10), rtsNew
+    imgs:(FORM_IMGS[pid]||[]).slice().map(normalizeImageUrl), stock:stockRaw===''?undefined:parseInt(stockRaw,10), rtsNew
   };
 }
 function saveProduct(id,isNew,rootOverride){
@@ -3031,7 +3069,7 @@ function renderCab(){
 
 /* ---------- Кабинет продавца ---------- */
 function spForm(p,isNew){
-  const imgs=(p.imgs&&p.imgs.length?p.imgs:(p.img?[p.img]:[])).slice();
+  const imgs=rawImgsOf(p).slice();
   FORM_IMGS[p.id]=imgs;
   return `<details class="pf" ${isNew?'open':''}><summary>${isNew?'Новый товар':esc(p.name)+' — '+fmt(p.price)}${p.approved===false?' <span style="color:var(--danger)">(на модерации)</span>':''}</summary>
     <div class="frow" style="margin-top:12px">
@@ -3044,6 +3082,7 @@ function spForm(p,isNew){
     </div>
     <div><label class="fl">Фотографии — URL по одному в строке (первая строка — главное фото; кнопкой ★ можно назначить главное)</label><textarea class="sp-imgs" rows="2" placeholder="https://…" onchange="syncImgsTextarea(this.closest('.pf'),'${p.id}')">${esc(imgs.join('\n'))}</textarea>
       <div class="imgsbox sp-imgsbox" data-pid="${p.id}"></div>
+      <div style="color:var(--muted);font-size:12.5px;margin-top:4px">Поддерживаются прямые ссылки на фото и публичные ссылки Яндекс Диска (disk.yandex.ru / yadi.sk)</div>
       <label class="btn btn-ghost btn-sm uplbtn" style="margin-top:6px">📷 Загрузить с компьютера<input type="file" accept="image/*" multiple class="sp-imgfiles" onchange="addFilesImgs(this,'${p.id}')" style="display:none"></label></div>
     <div class="frow">
       <div class="field"><label class="fl">Остаток FBS (ваш склад), шт.</label><input class="sp-stock" type="text" inputmode="numeric" value="${p.stock!==undefined?p.stock:''}"><div class="err">Остаток — целое число не меньше 0</div></div>
@@ -3058,7 +3097,40 @@ function spForm(p,isNew){
     </div>
   </details>`;
 }
-function imgsOf(p){ const a=(p&&p.imgs&&p.imgs.length?p.imgs:(p&&p.img?[p.img]:[])).filter(Boolean); return a; }
+/* ---------- Ссылки на фото: публичные ссылки Яндекс Диска -> прямые ---------- */
+function isYaDiskUrl(u){
+  const v=String(u||'');
+  return /^https?:\/\/(disk\.yandex\.[a-z]+|yadi\.sk)\//i.test(v)||/disk\.yandex\./i.test(v);
+}
+const YA_PROXY='https://getfile.dokpub.com/yandex/get/';
+function normalizeImageUrl(u){
+  const v=String(u||'').trim();
+  if(!v||v.indexOf('data:')===0) return u;
+  if(isYaDiskUrl(v)&&v.indexOf(YA_PROXY)!==0) return YA_PROXY+v;
+  return u;
+}
+function yaDiskSourceUrl(u){
+  const v=String(u||'').trim();
+  if(v.indexOf(YA_PROXY)===0) return v.slice(YA_PROXY.length);
+  return isYaDiskUrl(v)?v:null;
+}
+function resolveYaDisk(src,cb){
+  const proxy=YA_PROXY+src;
+  let done=false; const fin=x=>{ if(done) return; done=true; cb(x||proxy); };
+  try{
+    fetch('https://cloud-api.yandex.net/v1/disk/public/resources?public_key='+encodeURIComponent(src))
+      .then(r=>{ if(!r.ok) throw new Error('http '+r.status); return r.json(); })
+      .then(d=>{
+        let f=d&&d.file;
+        if(!f&&d&&Array.isArray(d.sizes)&&d.sizes.length){ const urls=d.sizes.filter(z=>z&&z.url); if(urls.length) f=urls[urls.length-1].url; }
+        if(!f&&d&&d.preview) f=d.preview;
+        fin(f);
+      })
+      .catch(()=>fin(proxy));
+  }catch(e){ fin(proxy); }
+}
+function rawImgsOf(p){ const a=(p&&p.imgs&&p.imgs.length?p.imgs:(p&&p.img?[p.img]:[])).filter(Boolean); return a; }
+function imgsOf(p){ return rawImgsOf(p).map(normalizeImageUrl); }
 let FORM_IMGS={};
 function imgsBoxHTML(pid,arr){
   return arr.length?arr.map((u,i)=>`<div class="imgchip ${i===0?'main':''}"><img src="${esc(u)}" alt="" onerror="this.classList.add('broken')"><span class="imgbtns"><button class="btn btn-ghost btn-xs" title="Сделать главным" onclick="mainImg('${pid}',${i})">★</button><button class="btn btn-ghost btn-xs" title="Удалить" onclick="rmImg('${pid}',${i})">✕</button></span>${i===0?'<span class="mainlbl">главное</span>':''}</div>`).join(''):'<span style="color:var(--muted);font-size:13px">Фото нет — на витрине будет эмодзи-превью</span>';
@@ -3073,12 +3145,20 @@ function syncImgsTextarea(root,pid){
   const ta=root.querySelector('.sp-imgs,.pf-imgs'); if(!ta) return;
   const urls=parseImgsText(ta.value);
   const prev=FORM_IMGS[pid]||[];
-  const files=prev.filter(x=>x.startsWith('data:'));
-  const oldUrls=prev.filter(x=>!x.startsWith('data:'));
-  const kept=oldUrls.filter(u2=>urls.includes(u2));
-  const added=urls.filter(u2=>!oldUrls.includes(u2));
-  FORM_IMGS[pid]=[...kept,...added,...files];
+  const files=prev.filter(x=>x.indexOf('data:')===0);
+  const oldUrls=prev.filter(x=>x.indexOf('data:')!==0);
+  const kept=oldUrls.filter(u2=>urls.includes(u2)||urls.includes(normalizeImageUrl(u2)));
+  const added=urls.filter(u2=>!oldUrls.some(u3=>u3===u2||normalizeImageUrl(u3)===u2));
+  const list=[...kept,...added.map(normalizeImageUrl),...files];
+  FORM_IMGS[pid]=list;
   refreshImgsBoxes();
+  list.map(yaDiskSourceUrl).forEach((src,i)=>{
+    if(!src) return;
+    resolveYaDisk(src,res=>{
+      const cur=FORM_IMGS[pid]||[]; const j=cur.indexOf(list[i]);
+      if(j>-1){ cur[j]=res; refreshImgsBoxes(); }
+    });
+  });
 }
 function addFilesImgs(input,pid){
   const files=[...(input.files||[])].slice(0,8);
@@ -3196,7 +3276,7 @@ function spRead(root,pid){
   const stock=stockRaw===''?undefined:parseInt(stockRaw,10);
   const rtsNew=parseInt((g('rts')||'').replace(/[^\d]/g,''),10)||0;
   return {name:g('name')||'Без названия',cat:cv.cat,sub:cv.sub,price,old,
-    imgs:(FORM_IMGS[pid]||[]).slice(),stock,rtsNew,desc:g('desc'),usage:g('usage')};
+    imgs:(FORM_IMGS[pid]||[]).slice().map(normalizeImageUrl),stock,rtsNew,desc:g('desc'),usage:g('usage')};
 }
 function markPriceField(root,cls){
   const el=root.querySelector('.sp-'+cls);
@@ -3538,7 +3618,7 @@ function renderAdmin(){
   } else if(tab==='moderation'){
     body=`<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px"><h3 style="margin:0">Товары платформы (${P.length})</h3><button class="btn btn-primary btn-sm" onclick="openPmod(null)">＋ Добавить товар</button></div>
     <div style="overflow-x:auto"><table class="adm-table"><tr><th>Товар</th><th>Продавец</th><th>Цена</th><th>Остаток</th><th>Статус</th><th>Действия</th></tr>
-    ${P.map(p=>`<tr><td>${p.img?`<img src="${esc(p.img)}" style="width:34px;height:34px;object-fit:cover;border-radius:8px;vertical-align:middle;margin-right:6px">`:''}<b>${esc(p.name)}</b><br><span style="color:var(--muted)">${esc(catLabel(p))}</span></td><td>${esc(sellerLabel(p.sellerId))}</td><td>${fmt(p.price)}</td><td style="white-space:nowrap">FBS: ${fbsQty(p)===null?'—':fbsQty(p)} | RTS: ${rtsAvailable(p)||0}</td>
+    ${P.map(p=>`<tr><td>${p.img?`<img src="${esc(normalizeImageUrl(p.img))}" style="width:34px;height:34px;object-fit:cover;border-radius:8px;vertical-align:middle;margin-right:6px">`:''}<b>${esc(p.name)}</b><br><span style="color:var(--muted)">${esc(catLabel(p))}</span></td><td>${esc(sellerLabel(p.sellerId))}</td><td>${fmt(p.price)}</td><td style="white-space:nowrap">FBS: ${fbsQty(p)===null?'—':fbsQty(p)} | RTS: ${rtsAvailable(p)||0}</td>
       <td>${p.hidden?'<span style="color:var(--danger)">Скрыт</span>':p.approved===false?'<span style="color:var(--warn)">На модерации</span>':'Активен'}</td>
       <td style="white-space:nowrap"><button class="btn btn-ghost btn-sm" onclick="openPmod('${p.id}')">Редактировать</button> <button class="btn btn-ghost btn-sm" onclick="modHide('${p.id}')">${p.hidden?'Показать':'Скрыть'}</button>${p.sellerId?` <button class="btn btn-ghost btn-sm" onclick="modApprove('${p.id}')">Одобрить</button> <button class="btn btn-ghost btn-sm" style="color:var(--danger);border-color:var(--danger)" onclick="modDelete('${p.id}')">Удалить</button>`:''}</td></tr>`).join('')}
     </table></div>`;
