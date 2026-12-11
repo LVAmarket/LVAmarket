@@ -48,6 +48,25 @@
 [data-theme="dark"] .btn-ghost:hover{color:#0f172a}
 [data-theme="dark"] .hero{background:linear-gradient(135deg,#07271e,#065f46 60%,#047857)}
 .themebtn span{font-size:18px;line-height:1}
+.supabtn{background:#0f7650;color:#fff;font-weight:700}
+.greenbtn{background:#0f7650}
+[data-theme="dark"] .greenbtn{background:var(--accent)}
+.pwwrap{position:relative;display:flex}
+.pwwrap input{flex:1;padding-right:46px}
+.pweye{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:none;background:none;font-size:17px;cursor:pointer;padding:4px;opacity:.8;line-height:1}
+.otpsetting{display:flex;align-items:center;justify-content:space-between;gap:14px;border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:var(--card);max-width:560px}
+.otpsetting b{display:block;font-size:14px}
+.otpsetting small{color:var(--muted);font-size:12.5px;display:block;margin-top:3px}
+.switch{position:relative;display:inline-block;width:46px;height:26px;flex:none}
+.switch input{opacity:0;width:0;height:0;position:absolute}
+.switch .knob{position:absolute;inset:0;background:var(--line);border-radius:999px;transition:.2s;cursor:pointer}
+.switch .knob:before{content:'';position:absolute;width:20px;height:20px;left:3px;top:3px;border-radius:50%;background:#fff;transition:.2s;box-shadow:0 1px 3px rgba(0,0,0,.25)}
+.switch input:checked+.knob{background:var(--accent)}
+.switch input:checked+.knob:before{transform:translateX(20px)}
+.authlinks{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:14px;font-size:14px}
+[data-theme="dark"] .supabtn{background:var(--accent)}
+.supacard{border:1.5px solid var(--accent);border-radius:var(--radius);padding:14px 16px;margin-bottom:16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:var(--chipbg)}
+[data-theme="dark"] .supacard{background:rgba(16,185,129,.08)}
 *{margin:0;padding:0;box-sizing:border-box}
 html{scroll-behavior:smooth}
 body{font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:var(--bg);color:var(--ink);line-height:1.55;font-size:16px}
@@ -374,6 +393,8 @@ footer li{list-style:none;margin:6px 0}
 .adminbar.show{display:flex}
 .adminbar button,.adminbar a{background:var(--ink);color:#fff;border-radius:999px;padding:10px 16px;font-size:13px;box-shadow:var(--shadow);display:flex;align-items:center;gap:6px;justify-content:center}
 .adminbar .on{background:var(--accent)}
+/* Админ-панель: контейнер всегда поверх всех слоёв */
+.adminshell{position:relative;z-index:10000}
 .adm-table{width:100%;border-collapse:collapse;font-size:13.5px}
 .adm-table td,.adm-table th{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
 .adm-table input,.adm-table select,.adm-table textarea{padding:6px 8px;font-size:13px}
@@ -618,7 +639,7 @@ footer li{list-style:none;margin:6px 0}
   </div>
 </div>
 
-<div class="adminbar" id="adminbar"><a href="#/admin">⚙ Админ-панель</a><button id="editmodeBtn" onclick="toggleEditMode()">✏️ Режим правок</button></div>
+<div class="adminbar" id="adminbar"><a href="#/admin" onclick="openAdminPanel(event)">⚙ Админ-панель</a><button id="editmodeBtn" onclick="toggleEditMode()">✏️ Режим правок</button></div>
 
 <div id="toast"></div>
 
@@ -905,6 +926,13 @@ function recoverSend(scope){
   if(!v){ el.closest('.field').classList.add('bad'); return; }
   const u=findByLogin(v);
   if(!u){ el.closest('.field').classList.add('bad'); toast('Аккаунт с таким e-mail или телефоном не найден'); return; }
+  if(isAdminUser(u)){
+    el.closest('.field').classList.add('bad');
+    const er=el.closest('.field').querySelector('.err');
+    if(er) er.textContent=T('Изменение пароля администратора доступно только после авторизации в Админ-панели');
+    toast(T('Изменение пароля администратора доступно только после авторизации в Админ-панели'));
+    return;
+  }
   const code=sendOtp(v);
   RECOVER[scope]={step:2,target:v,code:code,uid:u.id,sending:emailjsReady(),delivered:false};
   route();
@@ -929,6 +957,7 @@ function recoverReset(scope){
   if(!u){ toast('Аккаунт не найден'); return; }
   u.pass=p1.value; saveUsers();
   delete RECOVER[scope]; sessionStorage.removeItem('lva_otp');
+  if(AUTH_VIEW==='recover') AUTH_VIEW='login';
   toast('Пароль обновлён — войдите с новым паролем'); route();
 }
 function recoverBlock(scope){
@@ -953,13 +982,6 @@ function recoverBlock(scope){
 /* =====================================================
    Блоки входа продавца и администратора
    ===================================================== */
-function sellerAuthBlock(){
-  return `${otpLoginBlock('seller')}
-  <p class="authfoot">Нет аккаунта? <a class="link" href="#/auth" onclick="authTab='reg';route();return false">Зарегистрируйтесь</a> с ролью «Продавец» — затем заполните реквизиты юрлица во вкладке «Профиль».</p>`;
-}
-function adminAuthBlock(){
-  return `${otpLoginBlock('admin')}`;
-}
 const COLORS = ['Белый','Чёрный','Бежевый','Зелёный'];
 const SIZES = ['S','M','L','XL'];
 const P = [
@@ -1354,6 +1376,34 @@ const TR={
 'Показать все товары продавца':{vi:'Xem tất cả sản phẩm của người bán',en:'View all products of this seller',zh:'查看该卖家的全部商品'},
 'Предыдущее фото':{vi:'Ảnh trước',en:'Previous photo',zh:'上一张'},
 'Следующее фото':{vi:'Ảnh sau',en:'Next photo',zh:'下一张'},
+'Синхронизировано с облаком':{vi:'Đã đồng bộ đám mây',en:'Synced with cloud',zh:'已同步至云端'},
+'Обновлено из облака: ':{vi:'Đã cập nhật từ đám mây: ',en:'Updated from cloud: ',zh:'已从云端更新：'},
+'Загрузить все данные в облако (Supabase)':{vi:'Đẩy toàn bộ dữ liệu lên đám mây (Supabase)',en:'Upload all data to cloud (Supabase)',zh:'将全部数据上传至云端（Supabase）'},
+'Облако недоступно (нет соединения)':{vi:'Đám mây không khả dụng (mất kết nối)',en:'Cloud unavailable (no connection)',zh:'云端不可用（无连接）'},
+'Загрузка…':{vi:'Đang tải…',en:'Uploading…',zh:'上传中…'},
+'Загружено в облако (Supabase)':{vi:'Đã đẩy toàn bộ dữ liệu lên đám mây (Supabase)',en:'All data uploaded to cloud (Supabase)',zh:'全部数据已上传至云端（Supabase）'},
+'Ошибка загрузки в облако: ':{vi:'Lỗi đẩy lên đám mây: ',en:'Cloud upload error: ',zh:'云端上传错误：'},
+'Смена пароля администратора':{vi:'Đổi mật khẩu Quản trị viên',en:'Change administrator password',zh:'修改管理员密码'},
+'Текущий пароль':{vi:'Mật khẩu hiện tại',en:'Current password',zh:'当前密码'},
+'Новый пароль (мин. 6 символов)':{vi:'Mật khẩu mới (tối thiểu 6 ký tự)',en:'New password (min. 6 characters)',zh:'新密码（至少6个字符）'},
+'Подтвердите новый пароль':{vi:'Xác nhận mật khẩu mới',en:'Confirm new password',zh:'确认新密码'},
+'Сохранить новый пароль':{vi:'Lưu mật khẩu mới',en:'Save new password',zh:'保存新密码'},
+'Текущий пароль указан неверно':{vi:'Mật khẩu hiện tại không đúng',en:'The current password is incorrect',zh:'当前密码不正确'},
+'Изменение пароля администратора доступно только после авторизации в Админ-панели':{vi:'Việc đổi mật khẩu Quản trị viên chỉ được thực hiện sau khi đăng nhập thành công vào trang quản trị',en:'The administrator password can only be changed after signing in to the Admin panel',zh:'管理员密码只能在登录管理后台后修改'},
+'Пароль администратора обновлён':{vi:'Đã cập nhật mật khẩu Quản trị viên',en:'Administrator password updated',zh:'管理员密码已更新'},
+'После сохранения пароль обновляется в списке администраторов и сразу отправляется в облачную базу Supabase.':{vi:'Sau khi lưu, mật khẩu được cập nhật trong danh sách quản trị viên và đẩy ngay lên cơ sở dữ liệu đám mây Supabase.',en:'After saving, the password is updated in the administrator list and pushed to the Supabase cloud database immediately.',zh:'保存后，密码会更新到管理员列表并立即推送至 Supabase 云数据库。'},
+'Войти':{vi:'Đăng nhập',en:'Sign in',zh:'登录'},
+'Нет аккаунта?':{vi:'Chưa có tài khoản?',en:'No account yet?',zh:'还没有账号？'},
+'Зарегистрироваться':{vi:'Đăng ký',en:'Sign up',zh:'注册'},
+'С возвращением, ':{vi:'Chào mừng trở lại, ',en:'Welcome back, ',zh:'欢迎回来，'},
+'Безопасность':{vi:'Bảo mật',en:'Security',zh:'安全'},
+'Подтверждение входа кодом по E-mail (OTP)':{vi:'Xác nhận đăng nhập bằng mã OTP qua Email',en:'Email login code (OTP)',zh:'通过电子邮件验证码确认登录（OTP）'},
+'Второй шаг защиты: при входе потребуется 6-значный код из письма':{vi:'Lớp bảo vệ thứ hai: khi đăng nhập sẽ cần mã 6 số từ email',en:'Second step of protection: a 6-digit code from email will be required at login',zh:'第二重保护：登录时需输入邮件中的6位验证码'},
+'OTP включён — при входе будет запрашиваться код из E-mail':{vi:'Đã bật OTP — khi đăng nhập sẽ yêu cầu mã từ Email',en:'OTP enabled — a login code will be requested',zh:'OTP已开启 — 登录时将要求输入验证码'},
+'OTP выключен':{vi:'Đã tắt OTP',en:'OTP disabled',zh:'OTP已关闭'},
+'Показать пароль':{vi:'Hiện mật khẩu',en:'Show password',zh:'显示密码'},
+'Скрыть пароль':{vi:'Ẩn mật khẩu',en:'Hide password',zh:'隐藏密码'},
+'Код отправлен на':{vi:'Mã đã gửi tới',en:'Code sent to',zh:'验证码已发送至'},
 'Вернуть':{vi:'Khôi phục',en:'Restore',zh:'恢复'},
 'Одобрить':{vi:'Duyệt',en:'Approve',zh:'通过'},
 'Удалить':{vi:'Xóa',en:'Delete',zh:'删除'},
@@ -1444,6 +1494,17 @@ const TR={
 'Отклонить':{vi:'Từ chối',en:'Reject',zh:'拒绝'},
 'Администраторы и модераторы':{vi:'Quản trị viên và điều phối viên',en:'Admins and moderators',zh:'管理员和版主'},
 'Профили продавцов':{vi:'Hồ sơ người bán',en:'Seller profiles',zh:'卖家资料'},
+'Заявки продавцов':{vi:'Đơn của người bán',en:'Seller applications',zh:'卖家申请'},
+'Настройки безопасности':{vi:'Cài đặt bảo mật',en:'Security settings',zh:'安全设置'},
+'Создание администратора':{vi:'Tạo quản trị viên',en:'Create administrator',zh:'创建管理员'},
+'В системе нет ни одного администратора':{vi:'Trong hệ thống chưa có quản trị viên nào',en:'There are no administrators yet',zh:'系统中还没有管理员'},
+'Создайте первого администратора — он получит полные права':{vi:'Hãy tạo quản trị viên đầu tiên — người này sẽ có toàn quyền',en:'Create the first administrator — it will get full rights',zh:'创建第一位管理员，其拥有全部权限'},
+'Создать администратора':{vi:'Tạo quản trị viên',en:'Create administrator',zh:'创建管理员'},
+'Администратор создан':{vi:'Đã tạo quản trị viên',en:'Administrator created',zh:'管理员已创建'},
+'Должен остаться хотя бы один администратор':{vi:'Phải còn ít nhất một quản trị viên',en:'At least one administrator must remain',zh:'至少需要保留一名管理员'},
+'Укажите имя':{vi:'Nhập tên',en:'Enter a name',zh:'请输入姓名'},
+'Минимум 6 символов':{vi:'Tối thiểu 6 ký tự',en:'At least 6 characters',zh:'至少 6 个字符'},
+'Пароли не совпадают':{vi:'Mật khẩu không khớp',en:'Passwords do not match',zh:'密码不一致'},
 'Войти в кабинет продавца':{vi:'Vào trang người bán',en:'Seller sign in',zh:'进入卖家中心'},
 /* ---------- Вход по коду из e-mail (OTP) и выбор раздела ---------- */
 'E-mail':{vi:'E-mail',en:'E-mail',zh:'邮箱'},
@@ -1622,18 +1683,23 @@ function legalNotice(){
 }
 const app=document.getElementById('app');
 function route(){
-  const h=location.hash.slice(1)||'/';
+  let h=location.hash.slice(1)||'/';
+  if(h==='admin') h='/admin';
   const [pathPart,queryPart]=h.split('?');
   CUR=pathPart;
   const q={}; if(queryPart) queryPart.split('&').forEach(kv=>{const [k,v]=kv.split('=');q[k]=decodeURIComponent(v||'')});
   window.scrollTo(0,0);
   document.getElementById('mobnav').classList.remove('open');
   document.querySelectorAll('.nav a').forEach(a=>a.classList.toggle('on',a.dataset.r===pathPart));
-  if(pathPart==='/auth') renderAuth();
+  if(pathPart==='/auth'){
+    const newCtx=/(^|&)seller/.test(queryPart||'')?'seller':/(^|&)admin/.test(queryPart||'')?'admin':'user';
+    if(newCtx!==AUTH_CTX){ AUTH_CTX=newCtx; AUTH_VIEW='login'; RECOVER={}; }
+    renderAuth();
+  }
   else if(pathPart==='/choose') renderChooseRole();
   else if(pathPart==='/cab') renderCab();
   else if(pathPart==='/seller') renderSeller();
-  else if(pathPart==='/admin') renderAdmin();
+  else if(pathPart==='/admin'){ const au=curUser(); if(!au||!isAdminUser(au)){ AUTH_CTX='admin'; AUTH_VIEW='login'; RECOVER={}; LOGIN_OTP=null; renderAuth(); } else renderAdmin(); }
   else if(pathPart.startsWith('/product/')) renderProduct(pathPart.split('/')[2]);
   else if(pathPart==='/catalog') renderCatalog(q);
   else if(pathPart==='/cart') renderCart();
@@ -1645,6 +1711,12 @@ function route(){
   afterRender();
 }
 window.addEventListener('hashchange',route);
+function openAdminAuth(){ openAdminPanel(); }
+window.addEventListener('keydown',e=>{
+  if(e.ctrlKey&&e.shiftKey&&!e.altKey&&(e.code==='KeyA'||e.key==='a'||e.key==='A'||e.key==='ф'||e.key==='Ф')){
+    e.preventDefault(); openAdminPanel();
+  }
+});
 
 /* =====================================================
    СТРАНИЦЫ
@@ -2189,7 +2261,7 @@ function renderDelivery(){
    АДМИН-ПАНЕЛЬ: прямое редактирование интерфейса,
    управление товарами, проверка орфографии
    ===================================================== */
-const ADMIN_PASS='lva-admin-2026'; // ДЕМО-пароль: замените и перенесите проверку на сервер перед публикацией!
+const ADMIN_PASS=null; // Демо-пароль удалён: вход в панель только через учётные записи администраторов
 const EDITS_KEY='lva_edits', PRODS_KEY='lva_prods';
 let EDITS={}, PROD_OV={}, CUSTOMS=[], editMode=false;
 try{ EDITS=JSON.parse(localStorage.getItem(EDITS_KEY)||'{}'); }catch(e){}
@@ -2492,7 +2564,7 @@ const ADMIN_PERMS=[
 ];
 function isAdminUser(u){ return !!u&&(u.role==='admin'||u.role==='moderator'); }
 const RIGHTS={profiles:'Модерация профилей продавцов',goods:'Управление товарами',orders:'Заказы и склад',site:'Редактирование сайта',staff:'Управление персоналом'};
-function isSuperAdmin(u){ return !!u&&u.role==='admin'&&(u.super||u.email==='luyviktori@mail.ru'); }
+function isSuperAdmin(u){ return !!u&&u.role==='admin'&&!!u.super; }
 function hasPerm(u,k){
   if(!u||!isAdminUser(u)) return false;
   if(isSuperAdmin(u)) return true;
@@ -2506,7 +2578,6 @@ function requirePerm(k){
   return false;
 }
 const DEMO_USERS=[
- {id:'u_admin',role:'admin',super:true,name:'Администратор LVA',email:'luyviktori@mail.ru',pass:'lva-admin-2026',createdAt:'2022-01-10'},
  {id:'u_seller',role:'seller',name:'ИП Иванов Иван Иванович',email:'seller@lva.ru',pass:'seller2026',verified:true,inn:'5040180567',createdAt:'2022-02-01',
   sellerProfile:{legal:'ip',entity:'ИП Иванов Иван Иванович',inn:'5040180567',ogrn:'322500000012345',addr:'г. Лыткарино, 4-й микрорайон, 8',phone:'+7 (916) 000-00-01',email:'seller@lva.ru',rs:'40702810000000012345',bik:'044525000',status:'approved',approvedAt:'2026-01-15T00:00:00.000Z'}},
  {id:'u_buyer',role:'buyer',name:'Мария Петрова',email:'buyer@lva.ru',pass:'buyer2026',phone:'+7 (912) 345-67-89',city:'Москва',addr:'ул. Тверская, д. 1, кв. 5',createdAt:'2023-05-14'}
@@ -2516,18 +2587,6 @@ function loadUsers(){
   let st=null; try{ st=JSON.parse(localStorage.getItem(US_KEY)||'null'); }catch(e){}
   if(st&&Array.isArray(st)&&st.length) USERS=st;
   else{ USERS=JSON.parse(JSON.stringify(DEMO_USERS)); saveUsers(); }
-  ensureDefaultAdmin();
-}
-/* Аккаунт администратора по умолчанию.
-   Если в браузере уже сохранены старые пользователи — учётная запись
-   u_admin обновляется на новый e-mail и пароль; иначе создаётся заново. */
-function ensureDefaultAdmin(){
-  const em='luyviktori@mail.ru';
-  if(USERS.find(x=>x.email&&x.email.toLowerCase()===em)) return;
-  const old=USERS.find(x=>x.id==='u_admin');
-  if(old){ old.role='admin'; old.super=true; old.email=em; old.pass='lva-admin-2026'; }
-  else USERS.push({id:'u_admin',role:'admin',super:true,name:'Администратор LVA',email:em,pass:'lva-admin-2026',createdAt:'2022-01-10'});
-  saveUsers();
 }
 function saveUsers(){ localStorage.setItem(US_KEY,JSON.stringify(USERS)); }
 function curUser(){
@@ -2539,7 +2598,7 @@ function login(uid){ localStorage.setItem(SES_KEY,JSON.stringify({id:uid,at:Date
 function logout(){ localStorage.removeItem(SES_KEY); updateHeaderAuth(); toast('Вы вышли из аккаунта'); location.hash='#/'; }
 function requireRole(...roles){
   const u=curUser();
-  if(!u){ toast('Войдите в аккаунт, чтобы открыть кабинет'); location.hash='#/auth'; return null; }
+  if(!u){ toast('Войдите в аккаунт, чтобы открыть кабинет'); location.hash=roles.indexOf('seller')>-1?'#/auth?seller':'#/auth'; return null; }
   if(u.blocked){ toast('Ваш аккаунт заблокирован администратором'); location.hash='#/'; return null; }
   if(!roles.includes(u.role)&&!(roles.includes('admin')&&u.role==='moderator')){ toast('У вашей роли нет доступа к этому разделу'); location.hash='#/'; return null; }
   return u;
@@ -2572,7 +2631,39 @@ function updateHeaderAuth(){
 function pill(st){ return `<span class="pill ${'s-'+st}">${ST[st]||st}</span>`; }
 
 /* ---------- Авторизация и регистрация ---------- */
-let authTab='login';
+function otpToggleHTML(){
+  const u=curUser(); if(!u) return '';
+  const on=!!u.emailOtpEnabled;
+  return `<div class="otpsetting" data-ntr>
+    <div><b>${T('Подтверждение входа кодом по E-mail (OTP)')}</b>
+    <small>${T('Второй шаг защиты: при входе потребуется 6-значный код из письма')}</small></div>
+    <label class="switch"><input type="checkbox" ${on?'checked':''} onchange="toggleOtpSetting(this)"><span class="knob"></span></label>
+  </div>`;
+}
+function adminChangePass(){
+  const u=curUser(); if(!u||!isAdminUser(u)) return;
+  const g=id=>document.getElementById(id);
+  const c=g('apCur'), n1=g('apNew'), n2=g('apNew2');
+  if(!c||!n1||!n2) return;
+  [c,n1,n2].forEach(x=>x.closest('.field').classList.remove('bad'));
+  let ok=true;
+  if(!c.value||c.value!==u.pass){ c.closest('.field').classList.add('bad'); ok=false; }
+  if((n1.value||'').length<6){ n1.closest('.field').classList.add('bad'); ok=false; }
+  if(!n2.value||n1.value!==n2.value){ n2.closest('.field').classList.add('bad'); ok=false; }
+  if(!ok) return;
+  u.pass=n1.value;
+  saveUsers();
+  if(typeof flushSync==='function') flushSync();
+  c.value=''; n1.value=''; n2.value='';
+  toast(T('Пароль администратора обновлён'));
+}
+function toggleOtpSetting(inp){
+  const u=curUser(); if(!u) return;
+  u.emailOtpEnabled=!!inp.checked;
+  saveUsers();
+  toast(inp.checked?T('OTP включён — при входе будет запрашиваться код из E-mail'):T('OTP выключен'));
+}
+let AUTH_CTX='user', AUTH_VIEW='login'; // user|seller|admin · login|reg|recover|otp2fa
 /* =====================================================
    ДВУХШАГОВЫЙ ВХОД ПО КОДУ ИЗ E-MAIL (OTP)
    Шаг 1: пользователь вводит e-mail и нажимает
@@ -2587,8 +2678,6 @@ let authTab='login';
 let LOGIN_OTP=null; // {scope,email,uid,code,expiresAt,resendAt,sending,delivered}
 const OTP_TTL=180000, OTP_RESEND=60000;
 let OTP_ACTIVE=null; // активный шаг ввода кода (scope)
-let PW_MODE={login:false,seller:false,admin:false}; // режим «Войти по паролю»
-function togglePwMode(scope){ PW_MODE[scope]=!PW_MODE[scope]; route(); }
 function otpCodeValue(){
   const cells=[...document.querySelectorAll('.otpcell')];
   if(cells.length===6) return cells.map(c=>c.value).join('');
@@ -2597,28 +2686,82 @@ function otpCodeValue(){
 }
 function maybeAutoSubmit(){
   const v=otpCodeValue();
-  if(/^\d{6}$/.test(v)) otpLoginConfirm(OTP_ACTIVE||'login');
+  if(/^\d{6}$/.test(v)) authOtpConfirm();
 }
-function passwordLogin(scope){
-  const fid=scope==='admin'?'aEmail':scope==='seller'?'sEmail':'lEmail';
-  const pid=scope==='admin'?'aPass':scope==='seller'?'sPass':'lPass';
-  const fe=document.getElementById(fid), fp=document.getElementById(pid);
+function authLoginSubmit(){
+  const fe=document.getElementById('alEmail'), fp=document.getElementById('alPass');
   if(!fe||!fp) return;
   const em=(fe.value||'').trim().toLowerCase();
   fe.closest('.field').classList.remove('bad');
   fp.closest('.field').classList.remove('bad');
   if(!/\S+@\S+\.\S+/.test(em)){ fe.closest('.field').classList.add('bad'); return; }
-  const u=USERS.find(x=>x.email.toLowerCase()===em);
+  const u=USERS.find(x=>x.email&&x.email.toLowerCase()===em);
   if(!u||u.pass!==fp.value){ fp.closest('.field').classList.add('bad'); return; }
-  if(u.blocked){ toast('Аккаунт заблокирован администратором'); return; }
-  if(scope==='seller'&&u.role!=='seller'){ toast('Этот аккаунт не является продавцом'); return; }
-  if(scope==='admin'&&!isAdminUser(u)){ toast('У этого аккаунта нет доступа к панели администратора'); return; }
-  LOGIN_OTP=null; OTP_ACTIVE=null;
-  login(u.id); toast('С возвращением, '+u.name.split(' ')[0]+'!');
-  location.hash='#/choose';
+  if(u.blocked){ toast(T('Аккаунт заблокирован администратором')); return; }
+  if(AUTH_CTX==='seller'&&u.role!=='seller'){ toast(T('Этот аккаунт не является продавцом')); return; }
+  if(AUTH_CTX==='admin'&&!isAdminUser(u)){ toast(T('У этого аккаунта нет доступа к панели администратора')); return; }
+  if(u.emailOtpEnabled){
+    const code=sendOtp(em);
+    LOGIN_OTP={ctx:AUTH_CTX,email:em,uid:u.id,code:code,expiresAt:Date.now()+OTP_TTL,resendAt:Date.now()+OTP_RESEND,sending:emailjsReady(),delivered:false};
+    AUTH_VIEW='otp2fa';
+    route();
+    deliverOtpEmail(em,code).then(ok=>{
+      const st=LOGIN_OTP; if(!st||st.code!==code) return;
+      if(!emailjsReady()){ st.sending=false; route(); return; }
+      if(ok){ st.delivered=true; st.sending=false; route(); toast(T('Код отправлен на')+' '+em); }
+      else { LOGIN_OTP=null; AUTH_VIEW='login'; route(); toast(T('Не удалось отправить код на e-mail — проверьте настройки EmailJS')); }
+    });
+    return;
+  }
+  finishLogin(u);
+}
+function finishLogin(u){
+  const ctx=AUTH_CTX;
+  LOGIN_OTP=null; AUTH_VIEW='login'; sessionStorage.removeItem('lva_otp');
+  login(u.id);
+  toast(T('С возвращением, ')+u.name.split(' ')[0]+'!');
+  const target=(ctx==='admin'&&isAdminUser(u))?'#/admin':roleHome(u);
+  if(location.hash===target) route(); else location.hash=target;
+}
+function authOtpConfirm(){
+  const st=LOGIN_OTP; if(!st) return;
+  const cells=[...document.querySelectorAll('.otpcell')];
+  const er=document.getElementById('otpErr');
+  cells.forEach(c=>c.classList.remove('bad'));
+  if(er) er.textContent='';
+  const v=(otpCodeValue()||'').trim();
+  if(!/^\d{6}$/.test(v)){
+    cells.forEach(c=>c.classList.add('bad'));
+    if(er) er.textContent=T('Введите 6 цифр из письма');
+    return;
+  }
+  if(v!==st.code){
+    cells.forEach(c=>c.classList.add('bad'));
+    if(er) er.textContent=T('Неверный код — проверьте цифры');
+    return;
+  }
+  if(Date.now()>st.expiresAt){ toast(T('Срок действия кода истёк — отправьте код повторно')); return; }
+  const u=USERS.find(x=>x.id===st.uid);
+  if(!u){ toast(T('Аккаунт не найден')); return; }
+  finishLogin(u);
+}
+function authOtpBack(){ LOGIN_OTP=null; AUTH_VIEW='login'; route(); }
+function authOtpResend(){
+  const st=LOGIN_OTP; if(!st) return;
+  if(Date.now()<st.resendAt) return;
+  const code=sendOtp(st.email);
+  st.code=code; st.expiresAt=Date.now()+OTP_TTL; st.resendAt=Date.now()+OTP_RESEND;
+  st.sending=emailjsReady(); st.delivered=false;
+  route();
+  deliverOtpEmail(st.email,code).then(ok=>{
+    const s2=LOGIN_OTP; if(!s2||s2.code!==code) return;
+    if(!emailjsReady()){ s2.sending=false; return; }
+    if(ok){ s2.delivered=true; s2.sending=false; route(); toast('Новый код отправлен на '+s2.email); }
+    else { s2.sending=false; s2.resendAt=0; route(); toast(T('Не удалось отправить код на e-mail — проверьте настройки EmailJS')); }
+  });
 }
 function otpLoginTimer(){
-  const live=LOGIN_OTP?document.getElementById('otpConfirmForm_'+LOGIN_OTP.scope):null;
+  const live=LOGIN_OTP?document.getElementById('otp2faStep'):null;
   if(!live) return;
   const now=Date.now();
   const ttl=Math.max(0,Math.ceil((LOGIN_OTP.expiresAt-now)/1000));
@@ -2639,110 +2782,24 @@ function otpLoginTimer(){
   }
 }
 setInterval(otpLoginTimer,1000);
-function otpLoginSendCode(scope){
-  const fid=scope==='admin'?'aEmail':scope==='seller'?'sEmail':'lEmail';
-  const fe=document.getElementById(fid); if(!fe) return;
-  const em=(fe.value||'').trim().toLowerCase();
-  fe.closest('.field').classList.remove('bad');
-  if(!/\S+@\S+\.\S+/.test(em)){ fe.closest('.field').classList.add('bad'); return; }
-  const u=USERS.find(x=>x.email.toLowerCase()===em);
-  if(!u){
-    fe.closest('.field').classList.add('bad');
-    const er=fe.closest('.field').querySelector('.err');
-    if(er) er.textContent=T('Аккаунт с таким e-mail не найден — зарегистрируйтесь');
-    toast('Аккаунт с таким e-mail не найден'); return;
-  }
-  if(u.blocked){ toast('Аккаунт заблокирован администратором'); return; }
-  if(scope==='seller'&&u.role!=='seller'){ toast('Этот аккаунт не является продавцом'); return; }
-  if(scope==='admin'&&!isAdminUser(u)){ toast('У этого аккаунта нет доступа к панели администратора'); return; }
-  const code=sendOtp(em);
-  LOGIN_OTP={scope:scope,email:em,uid:u.id,code:code,expiresAt:Date.now()+OTP_TTL,resendAt:Date.now()+OTP_RESEND,sending:emailjsReady(),delivered:false};
-  route();
-  deliverOtpEmail(em,code).then(ok=>{
-    const st=LOGIN_OTP; if(!st||st.code!==code) return;
-    if(!emailjsReady()){ st.sending=false; return; }
-    if(ok){ st.delivered=true; st.sending=false; route(); toast('Код отправлен на '+em); }
-    else { LOGIN_OTP=null; route(); toast('Не удалось отправить код на e-mail — проверьте настройки EmailJS'); }
-  });
-}
-function otpLoginResend(scope){
-  const st=LOGIN_OTP; if(!st||st.scope!==scope) return;
-  if(Date.now()<st.resendAt) return;
-  const code=sendOtp(st.email);
-  st.code=code; st.expiresAt=Date.now()+OTP_TTL; st.resendAt=Date.now()+OTP_RESEND;
-  st.sending=emailjsReady(); st.delivered=false;
-  route();
-  deliverOtpEmail(st.email,code).then(ok=>{
-    const s2=LOGIN_OTP; if(!s2||s2.code!==code) return;
-    if(!emailjsReady()){ s2.sending=false; return; }
-    if(ok){ s2.delivered=true; s2.sending=false; route(); toast('Новый код отправлен на '+s2.email); }
-    else { s2.sending=false; s2.resendAt=0; route(); toast('Не удалось отправить код на e-mail — проверьте настройки EmailJS'); }
-  });
-}
-function otpLoginBack(scope){ LOGIN_OTP=null; route(); }
-function otpLoginConfirm(scope){
-  const st=LOGIN_OTP; if(!st) return;
-  const cells=[...document.querySelectorAll('.otpcell')];
-  const er=document.getElementById('otpErr');
-  cells.forEach(c=>c.classList.remove('bad'));
-  if(er) er.textContent='';
-  const v=(otpCodeValue()||'').trim();
-  if(!/^\d{6}$/.test(v)){
-    cells.forEach(c=>c.classList.add('bad'));
-    if(er) er.textContent=T('Введите 6 цифр из письма');
-    return;
-  }
-  if(v!==st.code){
-    cells.forEach(c=>c.classList.add('bad'));
-    if(er) er.textContent=T('Неверный код — проверьте цифры');
-    return;
-  }
-  if(Date.now()>st.expiresAt){ toast('Срок действия кода истёк — отправьте код повторно'); return; }
-  const u=USERS.find(x=>x.id===st.uid);
-  if(!u){ toast('Аккаунт не найден'); return; }
-  LOGIN_OTP=null; OTP_ACTIVE=null; sessionStorage.removeItem('lva_otp');
-  login(u.id); toast('С возвращением, '+u.name.split(' ')[0]+'!');
-  location.hash='#/choose';
-}
-/* ---------- Экран входа: шаг 1 (e-mail) и шаг 2 (код из письма) ---------- */
-function otpLoginBlock(scope){
+function authOtp2faBlock(){
   const st=LOGIN_OTP;
-  if(!st||st.scope!==scope){
-    const fid=scope==='admin'?'aEmail':scope==='seller'?'sEmail':'lEmail';
-    const lbl=scope==='admin'?T('E-mail администратора'):T('E-mail');
-    OTP_ACTIVE=null;
-    if(PW_MODE[scope]){
-      const pid=scope==='admin'?'aPass':scope==='seller'?'sPass':'lPass';
-      return `<form id="pwForm_${scope}" class="form" novalidate>
-    <div class="field"><label class="fl" for="${fid}">${lbl}</label><input id="${fid}" type="email" required placeholder="you@mail.ru"><div class="err">Укажите корректный e-mail</div></div>
-    <div class="field"><label class="fl" for="${pid}">Пароль</label><input id="${pid}" type="password" autocomplete="current-password"><div class="err">Неверный e-mail или пароль</div></div>
-    <button class="authbtn" type="submit">Войти</button>
-    <div class="authswap"><a href="#" class="link" onclick="toggleRecover(event,'${scope}')">Забыли пароль?</a></div>
-    ${recoverBlock(scope)}
-    <a href="#" class="authswap" onclick="togglePwMode('${scope}');return false">Войти по коду из E-mail</a>
-  </form>`;
-    }
-    return `<form id="otpForm_${scope}" class="form" novalidate>
-    <div class="field"><label class="fl" for="${fid}">${lbl}</label><input id="${fid}" type="email" required placeholder="you@mail.ru"><div class="err">Укажите корректный e-mail</div></div>
-    <button class="authbtn" type="submit">Получить код на E-mail</button>
-    <a href="#" class="authswap" onclick="togglePwMode('${scope}');return false">Войти по паролю</a>
-  </form>`;
-  }
-  OTP_ACTIVE=scope;
+  if(!st) return authLoginForm();
   if(st.sending) return `<div class="otpstep"><p class="otpsending">Отправляем код на e-mail ${esc(st.email)}…</p></div>`;
   const cells=Array.from({length:6},(_,i)=>`<input class="otpcell" type="text" inputmode="numeric" maxlength="1" autocomplete="${i===0?'one-time-code':'off'}"${i===0?' autofocus':''}>`).join('');
-  return `<div class="otpstep" id="otpConfirmForm_${scope}">
-    <div class="otpsent">${T('Мы отправили 6-значный код на')} <b>${esc(st.email)}</b> <a href="#" class="link" onclick="otpLoginBack('${scope}');return false">Изменить</a></div>
+  return `<div class="otpstep" id="otp2faStep" data-ntr>
+    <div class="otpsent">${T('Мы отправили 6-значный код на')} <b>${esc(st.email)}</b> <a href="#" class="link" onclick="authOtpBack();return false">${T('Изменить')}</a></div>
     ${st.delivered?'':`<div class="otpdemo" data-ntr>Демо-режим (в EMAILJS_CONFIG не заданы ключи): код для ${esc(st.email)}: <b class="code">${st.code}</b></div>`}
     <div class="otpcells">${cells}</div>
     <div class="err otperr" id="otpErr"></div>
-    <button type="button" class="authbtn" onclick="otpLoginConfirm('${scope}')">Подтвердить и войти</button>
+    <button type="button" class="authbtn" onclick="authOtpConfirm()">${T('Подтвердить и войти')}</button>
     <div class="otpfoot">
       <span>${T('Код действует:')} <b id="otpTtl">3:00</b></span>
-      <button type="button" id="otpResend" onclick="otpLoginResend('${scope}')">Отправить повторно</button>
+      <button type="button" id="otpResend" onclick="authOtpResend()">${T('Отправить повторно')}</button>
     </div>
   </div>`;
 }
+/* ---------- Выбор раздела после успешного входа ---------- */
 /* ---------- Выбор раздела после успешного входа ---------- */
 function renderChooseRole(){
   const u=curUser();
@@ -2767,31 +2824,69 @@ function renderChooseRole(){
     <p style="margin-top:16px"><a class="link" href="#" onclick="logout();return false">${T('Выйти из аккаунта')}</a></p>
   </div>`;
 }
-function chooseRoleGo(e,href){ e.preventDefault(); if(!href){ toast('У вашей роли нет доступа к этому разделу'); return; } location.hash=href; }
+function chooseRoleGo(e,href){
+  e.preventDefault();
+  if(!href){ toast('У вашей роли нет доступа к этому разделу'); return; }
+  if(href==='#/admin'){ openAdminPanel(); return; }
+  if(location.hash===href) route(); else location.hash=href;
+}
+function openAdminPanel(e){
+  if(e) e.preventDefault();
+  AUTH_CTX='admin'; AUTH_VIEW='login'; RECOVER={}; LOGIN_OTP=null;
+  const appEl=document.getElementById('app');
+  if(appEl){ appEl.classList.remove('hidden'); if(appEl.style.display==='none') appEl.style.display=''; }
+  document.querySelectorAll('[id$="Overlay"]').forEach(el=>el.classList.remove('open'));
+  if(location.hash!=='#/admin') location.hash='#/admin';
+  route();
+}
+function openAdmin(e){ openAdminPanel(e); }
+function roleHome(u){ return !u?'#/':isAdminUser(u)?'#/admin':u.role==='seller'?'#/seller':'#/cab'; }
+function authTitle(){
+  if(AUTH_VIEW==='reg') return T('Регистрация');
+  if(AUTH_CTX==='admin'&&!USERS.some(x=>isAdminUser(x))) return T('Создание администратора');
+  if(AUTH_CTX==='admin') return T('Вход для администратора');
+  if(AUTH_CTX==='seller') return T('Кабинет продавца');
+  return T('Вход в личный кабинет');
+}
 function renderAuth(){
-  if(curUser()){ const cu=curUser(); location.hash=isAdminUser(cu)?'#/admin':cu.role==='seller'?'#/seller':'#/cab'; return; }
-  const isReg=authTab==='reg', isSeller=authTab==='seller', isAdminAuth=authTab==='admin';
-  const title=isSeller?'Кабинет продавца':isAdminAuth?'Вход для администратора':isReg?'Регистрация':'Вход в личный кабинет';
-  const seg=`
-    <div class="segbar">
-      <button class="seg ${!isSeller&&!isAdminAuth?'on':''}" type="button" onclick="authTab='login';route()">Покупатель</button>
-      <button class="seg ${isSeller?'on':''}" type="button" onclick="authTab='seller';route()">Продавец</button>
-      <button class="seg ${isAdminAuth?'on':''}" type="button" onclick="authTab='admin';route()">Админ</button>
-    </div>`;
-  const body=isSeller?sellerAuthBlock():isAdminAuth?adminAuthBlock():isReg?buyerRegBlock():buyerLoginBlock();
-  app.innerHTML=`<div class="authcard">
-    <h1>${title}</h1>
-    ${isReg?'':`<p class="authsub">${T('Вход по коду подтверждения из E-mail')}</p>`}
-    ${seg}
-    ${body}
-  </div>`;
-  bindAuth();
+  if(curUser()&&AUTH_CTX!=='admin'){ location.hash=roleHome(curUser()); return; }
+  if(AUTH_VIEW==='otp2fa'&&!LOGIN_OTP) AUTH_VIEW='login';
+  const body=AUTH_CTX==='admin'&&!USERS.some(x=>isAdminUser(x))?authFirstAdminBlock():AUTH_VIEW==='reg'?authRegBlock():AUTH_VIEW==='recover'?authRecoverBlock():AUTH_VIEW==='otp2fa'?authOtp2faBlock():authLoginForm();
+  app.innerHTML=`<div class="authcard"><h1>${authTitle()}</h1>${body}</div>`;
+  bindAuthNew();
 }
-function buyerLoginBlock(){
-  return `${otpLoginBlock('login')}
-  <p class="authfoot">Нет аккаунта? <a class="link" href="#/auth" onclick="authTab='reg';route();return false">Зарегистрируйтесь</a></p>`;
+function authLoginForm(){
+  return `<form id="authLoginForm" class="form" novalidate>
+    <div class="field"><label class="fl" for="alEmail">${AUTH_CTX==='admin'?T('E-mail администратора'):T('E-mail')}</label><input id="alEmail" type="email" required autocomplete="username" placeholder="you@mail.ru"><div class="err">${T('Укажите корректный e-mail')}</div></div>
+    <div class="field"><label class="fl" for="alPass">${T('Пароль')}</label>
+      <div class="pwwrap"><input id="alPass" type="password" autocomplete="current-password"><button type="button" class="pweye" onclick="pwEye(this)" aria-label="${T('Показать пароль')}" tabindex="-1">👁</button></div>
+      <div class="err">${T('Неверный e-mail или пароль')}</div></div>
+    <button class="authbtn greenbtn" type="submit">${T('Войти')}</button>
+    <div class="authlinks">
+      ${AUTH_CTX==='admin'?'':`<a href="#" class="link" onclick="startRecover();return false">${T('Забыли пароль?')}</a>`}
+      ${AUTH_CTX==='admin'?'':`<span>${T('Нет аккаунта?')} <a class="link" href="#" onclick="AUTH_VIEW='reg';route();return false">${T('Зарегистрируйтесь')}</a></span>`}
+    </div>
+  </form>
+  ${recoverBlock('auth')}`;
 }
-function buyerRegBlock(){
+function authFirstAdminBlock(){
+  return `<form id="firstAdminForm" class="form" novalidate>
+    <p class="authfoot" style="margin:0 0 8px">${T('В системе нет ни одного администратора')}.</p>
+    <p class="authfoot" style="margin:0 0 14px">${T('Создайте первого администратора — он получит полные права')}.</p>
+    <div class="field"><label class="fl" for="faName">${T('Имя')}</label><input id="faName" autocomplete="name"><div class="err">${T('Укажите имя')}</div></div>
+    <div class="field"><label class="fl" for="faEmail">E-mail</label><input id="faEmail" type="email" autocomplete="email"><div class="err">${T('Укажите корректный e-mail')}</div></div>
+    <div class="field"><label class="fl" for="faPass">${T('Пароль')}</label>
+      <div class="pwwrap"><input id="faPass" type="password" autocomplete="new-password"><button type="button" class="pweye" onclick="pwEye(this)" aria-label="${T('Показать пароль')}" tabindex="-1">👁</button></div>
+      <div class="err">${T('Минимум 6 символов')}</div></div>
+    <div class="field"><label class="fl" for="faPass2">${T('Подтвердите новый пароль')}</label><input id="faPass2" type="password" autocomplete="new-password"><div class="err">${T('Пароли не совпадают')}</div></div>
+    <button class="authbtn greenbtn" type="submit">${T('Создать администратора')}</button>
+  </form>`;
+}
+function authRecoverBlock(){
+  return `${recoverBlock('auth')}
+  <p class="authfoot"><a class="link" href="#" onclick="AUTH_VIEW='login';route();return false">← ${T('Войти')}</a></p>`;
+}
+function authRegBlock(){
   return `
     <form id="regForm" class="form" novalidate>
       <div class="field"><label class="fl" for="rName">ФИО или наименование</label><input id="rName" required placeholder="Иванов Иван Иванович"><div class="err">Укажите имя</div></div>
@@ -2812,14 +2907,41 @@ function buyerRegBlock(){
       <div class="err" id="regAgreeErr">Необходимо дать согласие на обработку персональных данных</div>
       <button class="btn btn-primary btn-wide" type="submit">Зарегистрироваться</button>
     </form>
-    <p class="authfoot">Уже есть аккаунт? <a class="link" href="#/auth" onclick="authTab='login';route();return false">Войти</a></p>`;
+    <p class="authfoot">Уже есть аккаунт? <a class="link" href="#" onclick="AUTH_VIEW='login';route();return false">${T('Войти')}</a></p>`;
 }
-function bindAuth(){
-  ['login','seller','admin'].forEach(sc=>{
-    const sf=document.getElementById('otpForm_'+sc);
-    if(sf) sf.addEventListener('submit',e=>{ e.preventDefault(); otpLoginSendCode(sc); });
-    const pf=document.getElementById('pwForm_'+sc);
-    if(pf) pf.addEventListener('submit',e=>{ e.preventDefault(); passwordLogin(sc); });
+function pwEye(btn){
+  const inp=btn.parentElement.querySelector('input');
+  if(!inp) return;
+  const show=inp.type==='password';
+  inp.type=show?'text':'password';
+  btn.textContent=show?'🙈':'👁';
+  btn.title=show?T('Скрыть пароль'):T('Показать пароль');
+}
+function startRecover(e){ if(e) e.preventDefault(); if(!RECOVER.auth) RECOVER.auth={step:1}; AUTH_VIEW='recover'; route(); return false; }
+
+
+function bindAuthNew(){
+  const lf=document.getElementById('authLoginForm');
+  if(lf) lf.addEventListener('submit',e=>{ e.preventDefault(); authLoginSubmit(); });
+  const ff=document.getElementById('firstAdminForm');
+  if(ff) ff.addEventListener('submit',e=>{
+    e.preventDefault();
+    const nm=document.getElementById('faName').value.trim(),
+          em=document.getElementById('faEmail').value.trim().toLowerCase(),
+          p1=document.getElementById('faPass').value,
+          p2=document.getElementById('faPass2').value;
+    let ok=true;
+    const mark=(id,g)=>{ document.getElementById(id).closest('.field').classList.toggle('bad',!g); if(!g) ok=false; };
+    mark('faName',!!nm);
+    mark('faEmail',!!em&&em.indexOf('@')>0&&em.indexOf(' ')<0&&em.slice(em.indexOf('@')).indexOf('.')>0);
+    mark('faPass',p1.length>=6);
+    mark('faPass2',!!p2&&p1===p2);
+    if(!ok) return;
+    if(USERS.find(x=>x.email&&x.email.toLowerCase()===em)){ toast(T('Этот e-mail уже зарегистрирован')); return; }
+    const nu={id:'u'+Date.now(),role:'admin',super:true,name:nm,email:em,pass:p1,createdAt:new Date().toISOString().slice(0,10),favs:[],emailOtpEnabled:false};
+    USERS.push(nu); saveUsers();
+    toast(T('Администратор создан'));
+    finishLogin(nu);
   });
   const first=document.querySelector('.otpcell:not([disabled])');
   if(first) first.focus();
@@ -2845,7 +2967,7 @@ function bindAuth(){
       if(!ag.checked) ok=false;
       if(!ok) return;
       if(USERS.find(x=>x.email.toLowerCase()===em)){ toast('Этот e-mail уже зарегистрирован'); return; }
-      const u={id:'u'+Date.now(),role,name,email:em,pass:pw,createdAt:new Date().toISOString().slice(0,10),favs:[]};
+      const u={id:'u'+Date.now(),role,name,email:em,pass:pw,createdAt:new Date().toISOString().slice(0,10),favs:[],emailOtpEnabled:false};
       if(ph) u.phone=ph;
       if(role==='seller'){ u.verified=false; u.sellerProfile={legal:'ooo',entity:name,inn:'',ogrn:'',addr:'',phone:ph||'',email:em,rs:'',bik:'',status:'draft'}; }
       USERS.push(u); saveUsers(); login(u.id);
@@ -2855,7 +2977,7 @@ function bindAuth(){
   }
 }
 
-/* ---------- Кабинет покупателя ---------- */
+/* ---------- Кабинет покупателя ---------- *//* ---------- Кабинет покупателя ---------- */
 function renderCab(){
   const u=requireRole('buyer'); if(!u) return;
   const tab=(location.hash.split('?')[1]||'profile');
@@ -2882,7 +3004,9 @@ function renderCab(){
       <div class="field"><label class="fl" for="pCity">Город</label><input id="pCity" value="${esc(u.city||'')}"><div class="err">Укажите город</div></div>
       <div class="field"><label class="fl" for="pAddr">Адрес доставки (адрес или ПВЗ CDEK / Boxberry)</label><textarea id="pAddr" rows="2" placeholder="ПВЗ CDEK, ул. Ленина, 1 или домашний адрес">${esc(u.addr||'')}</textarea></div>
       <button class="btn btn-primary" type="submit">Сохранить профиль</button>
-    </form>`;
+    </form>
+    <h3 style="margin-top:18px">${T('Безопасность')}</h3>
+    ${otpToggleHTML()}`;
   }
   app.innerHTML=`<div class="wrap pagehead"><div class="bcrumbs"><a href="#/">Главная</a> / Личный кабинет</div><h1>Личный кабинет</h1><div style="color:var(--muted);font-size:14px">${esc(u.email)}</div></div>
   <div class="wrap doc" style="max-width:820px">
@@ -3209,7 +3333,9 @@ function profileBody(u,pr){
     <div style="margin-top:12px"><button class="btn btn-primary" type="button" onclick="submitSellerProfile()">${pr.status==='approved'?'Отправить изменения на проверку':'Отправить на проверку'}</button>
     ${isPending?'<button class="btn btn-ghost btn-sm" type="button" onclick="cancelProfileChange()" style="margin-left:8px">Отменить запрос</button>':''}</div>
     ${pr.status==='rejected'?`<p style="color:var(--danger);font-size:13.5px;margin-top:10px">Причина отказа администратора: ${esc(pr.rejectReason||'—')}</p>`:''}
-  </form>`;
+  </form>
+  <h3 style="margin-top:18px">${T('Безопасность')}</h3>
+  ${otpToggleHTML()}`;
 }
 function cancelProfileChange(){
   const u=curUser(); const pr=sellerProfileOf(u); if(!pr) return;
@@ -3314,7 +3440,7 @@ function deleteUser(uid){
   const me=curUser();
   if(me&&uid===me.id){ toast('Нельзя удалить свой аккаунт'); return; }
   const u=USERS.find(x=>x.id===uid); if(!u) return;
-  if(u.id==='u_admin'){ toast('Встроенный администратор не может быть удалён'); return; }
+  if(isAdminUser(u)&&USERS.filter(x=>isAdminUser(x)).length<=1){ toast(T('Должен остаться хотя бы один администратор')); return; }
   USERS=USERS.filter(x=>x.id!==uid);
   saveUsers();
   toast('Пользователь удалён: '+u.name);
@@ -3368,7 +3494,7 @@ function renderAdmin(){
   const u=requireRole('admin'); if(!u) return;
   const tab=(location.hash.split('?')[1]||'stats');
   const PERMS={users:'staff',orders:'orders',moderation:'goods',texts:'site',cats:'site',profiles:'profiles',staff:'staff',contacts:'site'};
-  const TABS=[['stats','📊 Обзор',null],['profiles','🛡 Профили продавцов','profiles'],['users','👥 Пользователи','staff'],['orders','🧾 Заказы и склад','orders'],['moderation','🛡 Модерация товаров','goods'],['texts','✏️ Тексты и правки','site'],['contacts','📞 Контакты','site'],['cats','🗂 Управление категориями','site'],['staff','⚙ Администраторы и модераторы','staff']];
+  const TABS=[['stats','📊 Обзор',null],['profiles','🛡 Заявки продавцов','profiles'],['users','👥 Пользователи','staff'],['orders','🧾 Заказы и склад FBS/RTS','orders'],['moderation','🛡 Модерация товаров','goods'],['texts','✏️ Тексты и правки','site'],['contacts','📞 Контакты','site'],['cats','🗂 Управление категориями','site'],['staff','⚙ Администраторы и модераторы','staff'],['security','🔒 Настройки безопасности',null]];
   const t=k=>{ const d=TABS.find(x=>x[0]===k); if(!d) return ''; if(d[2]&&!hasPerm(u,d[2])) return ''; return `<button class="tab ${tab===k?'on':''}" onclick="location.hash='#/admin?${k}'">${d[1]}</button>`; };
   let body='';
   if(PERMS[tab]&&!hasPerm(u,PERMS[tab])){
@@ -3464,9 +3590,25 @@ function renderAdmin(){
       <div class="subform" id="subForm_${ck}"><input id="subName_${ck}" placeholder="Название подкатегории" onkeydown="if(event.key==='Enter'){event.preventDefault();saveSub('${ck}')}"><button class="btn btn-primary btn-sm" onclick="saveSub('${ck}')">Сохранить</button></div>
       <div class="subrows">${Object.entries(c.subs||{}).map(([sk,sn])=>`<div class="subrow"><a class="sublink" href="#/catalog?sub=${sk}">${esc(sn)}</a><span class="cnt">${cnt(ck,sk)} тов.</span><button class="btn btn-ghost btn-sm" onclick="renameSub('${ck}','${sk}')" title="Переименовать">✏️</button><button class="btn btn-ghost btn-sm" style="color:var(--danger);border-color:var(--danger)" onclick="delSub('${ck}','${sk}')">− Удалить</button></div>`).join('')||'<p style="color:var(--muted);font-size:13px;margin:2px 0 0">Подкатегорий пока нет — добавьте через «＋ Подкатегория».</p>'}</div>
     </div>`).join('')}</div>`;
+  } else if(tab==='security'){
+    body=`<h3>${T('Безопасность')}</h3>
+    ${otpToggleHTML()}
+    <div style="height:10px"></div>
+    <h3>${T('Смена пароля администратора')}</h3>
+    <form id="admPassForm" class="form" novalidate style="max-width:560px" data-ntr>
+      <div class="field"><label class="fl" for="apCur">${T('Текущий пароль')}</label><input id="apCur" type="password" autocomplete="current-password"><div class="err">${T('Текущий пароль указан неверно')}</div></div>
+      <div class="frow">
+        <div class="field"><label class="fl" for="apNew">${T('Новый пароль (мин. 6 символов)')}</label><input id="apNew" type="password" autocomplete="new-password"><div class="err">${T('Минимум 6 символов')}</div></div>
+        <div class="field"><label class="fl" for="apNew2">${T('Подтвердите новый пароль')}</label><input id="apNew2" type="password" autocomplete="new-password"><div class="err">${T('Пароли не совпадают')}</div></div>
+      </div>
+      <button class="btn btn-primary" type="button" onclick="adminChangePass()">${T('Сохранить новый пароль')}</button>
+      <p style="font-size:12.5px;color:var(--muted);margin-top:6px">${T('После сохранения пароль обновляется в списке администраторов и сразу отправляется в облачную базу Supabase.')}</p>
+    </form>
+    <div style="height:10px"></div>`;
   } else if(tab==='staff'){
     const mgrs=USERS.filter(x=>isAdminUser(x));
-    body=`<div class="adm-note" style="font-size:13.5px;color:var(--muted);margin-bottom:12px">Права и роли персонала. Super Admin (luyviktori@mail.ru) всегда имеет все права; менеджерам выдаются отдельные права. Право «Управление персоналом» может выдать только Super Admin. Без нужного права вкладки панели для менеджера скрыты или заблокированы.</div>
+    body=`<div class="adm-note" style="font-size:13.5px;color:var(--muted);margin-bottom:12px">Права и роли персонала. Super Admin всегда имеет все права; менеджерам выдаются отдельные права. Право «Управление персоналом» может выдать только Super Admin. Без нужного права вкладки панели для менеджера скрыты или заблокированы.</div>
+    
     <h3>Новый администратор / модератор</h3>
     <form id="mgrForm" class="form" novalidate style="max-width:680px" data-ntr>
       <div class="frow">
@@ -3504,8 +3646,15 @@ function renderAdmin(){
     ${os.slice(-5).reverse().map(o=>`<div class="order"><div class="oh"><b>${o.id}</b>${pill(o.status)}<span style="color:var(--muted);font-size:13px">${new Date(o.date).toLocaleDateString('ru-RU')}</span></div><div class="oi">${esc(o.name)} · ${esc(o.city)} · ${o.items.reduce((s,i)=>s+i.qty,0)} шт.</div><div class="ot"><span>Сумма</span><span>${fmt(o.total)}</span></div></div>`).join('')||'<p style="color:var(--muted)">Пока нет заказов.</p>'}`;
   }
   app.innerHTML=`<div class="wrap pagehead"><div class="bcrumbs"><a href="#/">Главная</a> / Панель администратора</div><h1>Панель администратора</h1><div style="color:var(--muted);font-size:14px">${esc(u.name)} · ${esc(u.email)}</div></div>
-  <div class="wrap doc" style="max-width:1000px">
-    <div class="tabs">${t('stats')}${t('profiles')}${t('users')}${t('orders')}${t('moderation')}${t('texts')}${t('contacts')}${t('cats')}${t('staff')}</div>
+  <div class="wrap doc adminshell" style="max-width:1000px">
+    <div class="tabs">${t('stats')}${t('profiles')}${t('users')}${t('orders')}${t('moderation')}${t('texts')}${t('contacts')}${t('cats')}${t('staff')}${t('security')}</div>
+    <div class="supacard">
+      <div style="flex:1;min-width:220px">
+        <b style="display:block">☁️ Supabase</b>
+        <span style="font-size:13px;color:var(--muted)">lva_store · автосинхронизация при изменениях включена</span>
+      </div>
+      <button id="supaPushBtn" class="btn supabtn" onclick="pushAllToCloud()">Загрузить все данные в облако (Supabase)</button>
+    </div>
     ${body}
   </div>`;
 }
@@ -3577,9 +3726,8 @@ function openInfo(key){
 }
 function closeInfo(){ document.getElementById('infoOverlay').classList.remove('open'); }
 function goSeller(){
-  authTab='seller';
-  if(location.hash.indexOf('#/auth')!==0){ location.hash='#/auth'; }
-  else { route(); }
+  AUTH_CTX='seller'; AUTH_VIEW='login'; RECOVER={}; LOGIN_OTP=null;
+  if(location.hash==='#/auth?seller') route(); else location.hash='#/auth?seller';
 }
 
 /* ---------- Управление категориями (админ) ---------- */
@@ -3692,6 +3840,125 @@ try{
   if(mq&&mq.addEventListener) mq.addEventListener('change',e=>{ let saved=null; try{saved=localStorage.getItem(THEME_KEY);}catch(x){} if(!saved) applyTheme(e.matches?'dark':'light'); });
 }catch(e){}
 initTheme();
+
+/* =====================================================
+   SUPABASE — СИНХРОНИЗАЦИЯ ДАННЫХ (таблица lva_store)
+   Колонки: key (PK, text), value (jsonb), updated_at (timestamptz)
+   Синхронизируются: товары (lva_prods), категории (lva_cats),
+   пользователи/продавцы/права (lva_users), заказы (lva_orders),
+   тексты правок (lva_edits), контакты TG/MAX (lva_contacts).
+   Сессия (lva_session), корзина, язык и тема — локальные, не синхронизируются.
+   ===================================================== */
+const SYNC_KEYS=['lva_cats','lva_edits','lva_users','lva_prods','lva_orders','lva_contacts'];
+const SYNC_META_KEY='lva_sync_meta';
+let SUPA_MUTING=false;
+const SUPA_QUEUE=new Set();
+let SUPA_TIMER=null;
+
+/* Перехват любых сохранений в localStorage: изменение синхронизируемого
+   ключа мгновенно ставит его в очередь на выгрузку в облако */
+(function(){
+  try{
+    const orig=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(k,v){
+      orig.call(this,k,v);
+      try{ if(!SUPA_MUTING&&supabaseClient&&SYNC_KEYS.indexOf(k)>-1) queueSync(k); }catch(e){}
+    };
+  }catch(e){}
+})();
+
+function syncMeta(){ try{ return JSON.parse(localStorage.getItem(SYNC_META_KEY)||'{}'); }catch(e){ return {}; } }
+function setSyncMeta(m){ try{ localStorage.setItem(SYNC_META_KEY,JSON.stringify(m)); }catch(e){} }
+function readStoreValue(key){
+  try{ return JSON.parse(localStorage.getItem(key)); }
+  catch(e){ return localStorage.getItem(key); }
+}
+function queueSync(key){
+  if(!supabaseClient) return;
+  SUPA_QUEUE.add(key);
+  const m=syncMeta(); m[key]=Date.now(); setSyncMeta(m);
+  if(SUPA_TIMER) clearTimeout(SUPA_TIMER);
+  SUPA_TIMER=setTimeout(flushSync,1200);
+}
+async function flushSync(){
+  if(!supabaseClient||!SUPA_QUEUE.size) return;
+  const batch=[...SUPA_QUEUE].map(key=>({ key, value:readStoreValue(key), updated_at:new Date().toISOString() }));
+  SUPA_QUEUE.clear();
+  try{
+    const {error}=await supabaseClient.from('lva_store').upsert(batch,{onConflict:'key'});
+    if(error) throw error;
+    toast('\u2601\uFE0F '+T('Синхронизировано с облаком'));
+  }catch(e){
+    console.warn('Supabase upsert:',e);
+    batch.forEach(b=>SUPA_QUEUE.add(b.key));
+    if(SUPA_TIMER) clearTimeout(SUPA_TIMER);
+    SUPA_TIMER=setTimeout(flushSync,8000); // повтор позже
+  }
+}
+/* Загрузка данных из облака при открытии страницы */
+async function cloudPull(){
+  if(!supabaseClient) return;
+  try{
+    const {data,error}=await supabaseClient.from('lva_store').select('key,value,updated_at');
+    if(error) throw error;
+    const meta=syncMeta();
+    let applied=0;
+    SUPA_MUTING=true;
+    try{
+      (data||[]).forEach(row=>{
+        if(SYNC_KEYS.indexOf(row.key)<0) return;
+        let cloudVal=null;
+        try{ cloudVal=JSON.stringify(row.value); }catch(e){ return; }
+        const local=localStorage.getItem(row.key);
+        if(local===cloudVal) return;
+        const cloudTs=Date.parse(row.updated_at)||0;
+        const localTs=meta[row.key]||0;
+        if(local&&localTs>cloudTs){ SUPA_QUEUE.add(row.key); return; } // локаль новее — выгрузим позже
+        try{ localStorage.setItem(row.key,cloudVal); }catch(e){ return; }
+        meta[row.key]=cloudTs; applied++;
+      });
+      setSyncMeta(meta);
+    } finally { SUPA_MUTING=false; }
+    if(applied){ reloadFromStorage(); toast('\u2601\uFE0F '+T('Обновлено из облака: ')+applied); }
+    if(SUPA_QUEUE.size){ if(SUPA_TIMER) clearTimeout(SUPA_TIMER); SUPA_TIMER=setTimeout(flushSync,1500); }
+  }catch(e){
+    console.warn('Supabase pull:',e); // таблица ещё не создана или нет сети — работаем локально
+  }
+}
+/* Обновление интерфейса после загрузки из облака */
+function reloadFromStorage(){
+  try{ EDITS=JSON.parse(localStorage.getItem(EDITS_KEY)||'{}'); }catch(e){}
+  try{ const s=JSON.parse(localStorage.getItem(PRODS_KEY)||'{"ov":{},"customs":[]}'); PROD_OV=s.ov||{}; CUSTOMS=s.customs||[]; }catch(e){}
+  try{ CATS=loadCats(); }catch(e){}
+  try{ CONTACTS=loadContacts(); }catch(e){}
+  try{ loadUsers(); }catch(e){}
+  loadContent();
+  try{ updateCatsMenu(); }catch(e){}
+  try{ updateHeaderAuth(); }catch(e){}
+  route();
+}
+/* Ручная выгрузка всех данных из Админ-панели */
+async function pushAllToCloud(){
+  if(!supabaseClient){ toast(T('Облако недоступно (нет соединения)')); return; }
+  const btn=document.getElementById('supaPushBtn');
+  const label=btn?btn.textContent:'';
+  if(btn){ btn.disabled=true; btn.textContent=T('Загрузка…'); }
+  try{
+    const batch=SYNC_KEYS.map(key=>({ key, value:readStoreValue(key), updated_at:new Date().toISOString() }));
+    const {error}=await supabaseClient.from('lva_store').upsert(batch,{onConflict:'key'});
+    if(error) throw error;
+    const meta=syncMeta(); const now=Date.now();
+    batch.forEach(b=>{ meta[b.key]=now; });
+    setSyncMeta(meta);
+    if(btn){ btn.disabled=false; btn.textContent=label; }
+    toast('\u2601\uFE0F '+T('Загружено в облако (Supabase)'));
+  }catch(e){
+    console.warn('Supabase push all:',e);
+    if(btn){ btn.disabled=false; btn.textContent=label; }
+    toast(T('Ошибка загрузки в облако: ')+(e&&e.message?e.message:'сеть недоступна'));
+  }
+}
+cloudPull();
 </script>
 </body>
 </html>
