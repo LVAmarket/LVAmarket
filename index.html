@@ -1145,6 +1145,13 @@ function setLang(l){ LANG=l; localStorage.setItem('lva_lang',l); route(); }
 function T(s){ if(LANG==='ru') return s; const m=TR[s]; return (m&&m[LANG])?m[LANG]:s; }
 /* Словарь: ключ — исходная русская строка (точная или фразовый фрагмент) */
 const TR={
+'Форма деятельности':{vi:'Hình thức hoạt động',en:'Business type',zh:'经营形式'},
+'ИНН (10 или 12 цифр)':{vi:'Mã số thuế INN (10 hoặc 12 chữ số)',en:'INN (10 or 12 digits)',zh:'ИНН（10或12位数字）'},
+'Введите ИНН: 10 цифр для ООО или 12 для ИП':{vi:'Nhập INN: 10 chữ số cho LLC, 12 cho sole proprietor',en:'Enter INN: 10 digits for LLC, 12 for sole proprietor',zh:'请输入ИНН：ООО为10位，个体经营者为12位'},
+'Название компании':{vi:'Tên công ty',en:'Company name',zh:'公司名称'},
+'Укажите название компании':{vi:'Nhập tên công ty',en:'Enter company name',zh:'请填写公司名称'},
+'ИП':{vi:'Cá nhân kinh doanh',en:'Sole proprietor (IP)',zh:'个体经营者'},
+'ООО':{vi:'Công ty TNHH',en:'LLC (OOO)',zh:'有限责任公司'},
 'Supabase недоступен — вход временно невозможен':{vi:'Supabase không khả dụng — tạm thời không thể đăng nhập',en:'Supabase unavailable — sign-in temporarily unavailable',zh:'Supabase不可用，暂时无法登录'},
 'Supabase недоступен — регистрация временно невозможна':{vi:'Supabase không khả dụng — tạm thời không thể đăng ký',en:'Supabase unavailable — registration temporarily unavailable',zh:'Supabase不可用，暂时无法注册'},
 'Проверьте e-mail: подтвердите регистрацию по ссылке из письма, затем войдите':{vi:'Kiểm tra e-mail: xác nhận đăng ký qua liên kết trong thư, sau đó đăng nhập',en:'Check your e-mail: confirm registration via the link in the message, then sign in',zh:'请查收邮件：通过邮件中的链接确认注册，然后登录'},
@@ -3080,6 +3087,41 @@ function authLoginForm(){
   </form>
   ${recoverBlock('auth')}`;
 }
+function authRegBlock(){
+  return `
+    <form id="regForm" class="form" novalidate>
+      <div class="field"><label class="fl" for="rName">ФИО или наименование</label><input id="rName" required placeholder="Иванов Иван Иванович"><div class="err">Укажите имя</div></div>
+      <div class="field"><label class="fl" for="rEmail">E-mail (он же логин)</label><input id="rEmail" type="email" required placeholder="you@mail.ru"><div class="err">Укажите корректный e-mail</div></div>
+      <div class="frow">
+        <div class="field"><label class="fl" for="rPass">Пароль (мин. 6 символов)</label><input id="rPass" type="password" required minlength="6"><div class="err">Минимум 6 символов</div></div>
+        <div class="field"><label class="fl" for="rPass2">Повторите пароль</label><input id="rPass2" type="password" required><div class="err">Пароли не совпадают</div></div>
+      </div>
+      <div class="field"><label class="fl" for="rPhone">Телефон (необязательно)</label><input id="rPhone" type="tel" inputmode="tel" placeholder="+7 (___) ___-__-__"></div>
+      <div>
+        <label class="fl">Кто вы?</label>
+        <div class="radio-list">
+          <label class="radio sel"><input type="radio" name="role" value="buyer" checked><span><b>${T('Покупатель')}</b><small>${T('Покупайте товары, сохраняйте избранное и отслеживайте заказы')}</small></span></label>
+          <label class="radio"><input type="radio" name="role" value="seller"><span><b>${T('Продавец')}</b><small>${T('Размещайте товары, управляйте заказами и смотрите аналитику продаж. Статус ИП/ООО подтверждает администратор (верификация)')}</small></span></label>
+        </div>
+      </div>
+      <div id="sellerExtra" style="display:none">
+        <div class="frow">
+          <div class="field"><label class="fl" for="rLegal">${T('Форма деятельности')}</label>
+            <select id="rLegal"><option value="ИП">${T('ИП')}</option><option value="ООО">${T('ООО')}</option></select></div>
+          <div class="field"><label class="fl" for="rInn">${T('ИНН (10 или 12 цифр)')}</label><input id="rInn" inputmode="numeric" placeholder="5040180567"><div class="err">${T('Введите ИНН: 10 цифр для ООО или 12 для ИП')}</div></div>
+        </div>
+        <div class="field"><label class="fl" for="rCompany">${T('Название компании')}</label><input id="rCompany" placeholder="${T('ИП Иванов / ООО «Ромашка»')}"><div class="err">${T('Укажите название компании')}</div></div>
+      </div>
+      <label class="check"><input type="checkbox" id="rAgree"><span>${T('Я согласен на обработку персональных данных в соответствии с Федеральным законом № 152-ФЗ и')} <a href="#/privacy" style="text-decoration:underline">${T('Политикой конфиденциальности')}</a></span></label>
+      <div class="err" id="regAgreeErr">${T('Необходимо дать согласие на обработку персональных данных')}</div>
+      <button class="btn btn-primary btn-wide" type="submit">${T('Зарегистрироваться')}</button>
+    </form>
+    <p class="authfoot">${T('Уже есть аккаунт?')} <a class="link" href="#" onclick="AUTH_VIEW='login';route();return false">${T('Войти')}</a></p>`;
+}
+function authRecoverBlock(){
+  return `${recoverBlock('auth')}
+  <p class="authfoot"><a class="link" href="#" onclick="AUTH_VIEW='login';route();return false">← ${T('Войти')}</a></p>`;
+}
 function authFirstAdminBlock(){
   return `<p class="authfoot" style="margin:0 0 8px">${T('Вход для администратора выполняется по учётной записи Supabase. Роли (super_admin, moderator) назначаются в таблице profiles.')}</p>`;
 }
@@ -3104,6 +3146,8 @@ function bindAuthNew(){
     rf.querySelectorAll('.radio input').forEach(r=>r.addEventListener('change',()=>{
       rf.querySelectorAll('.radio').forEach(x=>x.classList.remove('sel'));
       r.closest('.radio').classList.add('sel');
+      const se=document.getElementById('sellerExtra');
+      if(se) se.style.display=r.value==='seller'?'':'none';
     }));
     rf.addEventListener('submit',e=>{
       e.preventDefault();
@@ -3115,13 +3159,21 @@ function bindAuthNew(){
             role=document.querySelector('input[name=role]:checked').value,
             ag=document.getElementById('rAgree');
       let ok=true;
-      const mark=(id,good)=>{ document.getElementById(id).closest('.field').classList.toggle('bad',!good); if(!good) ok=false; };
+      const mark=(id,good)=>{ const el=document.getElementById(id); if(!el) return; el.closest('.field').classList.toggle('bad',!good); if(!good) ok=false; };
       mark('rName',!!name); mark('rEmail',/\S+@\S+\.\S+/.test(em)); mark('rPass',pw.length>=6); mark('rPass2',pw===pw2&&!!pw2);
+      let legal='',company='',inn='';
+      if(role==='seller'){
+        legal=(document.getElementById('rLegal')||{value:'ИП'}).value;
+        company=(document.getElementById('rCompany')||{value:''}).value.trim();
+        inn=(document.getElementById('rInn')||{value:''}).value.trim();
+        mark('rCompany',!!company);
+        mark('rInn',/^\d{10}(|\d{2})$/.test(inn));
+      }
       document.getElementById('regAgreeErr').style.display=ag.checked?'none':'block';
       if(!ag.checked) ok=false;
       if(!ok) return;
       if(!sb||!sb.auth){ toast(T('Supabase недоступен — регистрация временно невозможна')); return; }
-      sbSignUp(em,pw,name,role).then(data=>{
+      sbSignUp(em,pw,name,role,role==='seller'?{legal:legal,company:company,inn:inn}:null).then(data=>{
         if(!data||!data.session){
           toast(T('Проверьте e-mail: подтвердите регистрацию по ссылке из письма, затем войдите'));
           AUTH_VIEW='login'; route(); return;
@@ -4156,10 +4208,20 @@ async function sbLoadProfile(user){
     if(r.error) console.warn('profiles select:',r.error.message);
     row=r.data||null;
     if(!row){
+      let draft=null;
+      try{ draft=JSON.parse(localStorage.getItem('lva_reg_draft')||'null'); }catch(e){ draft=null; }
+      const ins={id:user.id,email:user.email||'',full_name:(user.email||'').split('@')[0]||'Пользователь',role:'buyer',is_verified:false};
+      if(draft&&draft.role==='seller'){
+        ins.role='seller';
+        if(draft.legal_type) ins.legal_type=draft.legal_type;
+        if(draft.company_name) ins.company_name=draft.company_name;
+        if(draft.inn) ins.inn=draft.inn;
+      }
       try{
-        const ins=await sb.from('profiles').upsert({id:user.id,email:user.email||'',full_name:(user.email||'').split('@')[0]||'Пользователь',role:'buyer',is_verified:false}).select().maybeSingle();
-        if(ins.error) console.warn('profiles upsert:',ins.error.message);
-        row=ins.data||null;
+        const r2=await sb.from('profiles').upsert(ins).select().maybeSingle();
+        if(r2.error) console.warn('profiles upsert:',r2.error.message);
+        row=r2.data||null;
+        if(row){ try{ localStorage.removeItem('lva_reg_draft'); }catch(e){} }
       }catch(e){ console.warn('profiles upsert:',e); }
     }
   }catch(e){ console.warn('profiles:',e); }
@@ -4305,17 +4367,30 @@ async function createSecureOrderRemote(pid,qty,method,addr,phone){
     return data||{};
   }catch(e){ return { __error:(e&&e.message)||'rpc failed' }; }
 }
-async function sbSignUp(email,pass,name,role){
+async function sbSignUp(email,pass,name,role,extra){
   if(!sb||!sb.auth) throw new Error(T('Supabase недоступен — регистрация временно невозможна'));
   const {data,error}=await sb.auth.signUp({email:email,password:pass});
   if(error) throw error;
   const uid=data.user?data.user.id:null;
   if(uid){
     const row={ id:uid, email:email, full_name:name||'', role:role||'buyer', is_verified:false };
+    if(role==='seller'&&extra){
+      if(extra.legal) row.legal_type=extra.legal;
+      if(extra.company) row.company_name=extra.company;
+      if(extra.inn) row.inn=extra.inn;
+    }
     try{
       const {error:err2}=await sb.from('profiles').upsert(row);
       if(err2) console.warn('profiles upsert:',err2.message);
     }catch(e){ console.warn('profiles upsert:',e); }
+    /* Если e-mail ещё не подтверждён (сессии нет) — сохраняем черновик роли,
+       чтобы при первом входе после подтверждения профиль создался продавцом */
+    try{
+      if(data.session){ localStorage.removeItem('lva_reg_draft'); }
+      else if(role==='seller'){
+        localStorage.setItem('lva_reg_draft',JSON.stringify({role:'seller',legal_type:(extra&&extra.legal)||'',company_name:(extra&&extra.company)||'',inn:(extra&&extra.inn)||''}));
+      } else { localStorage.removeItem('lva_reg_draft'); }
+    }catch(e){}
     if(data.session) await sbLoadProfile(data.user);
   }
   return data;
