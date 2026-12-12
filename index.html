@@ -65,8 +65,6 @@
 .switch input:checked+.knob:before{transform:translateX(20px)}
 .authlinks{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:14px;font-size:14px}
 [data-theme="dark"] .supabtn{background:var(--accent)}
-.supacard{border:1.5px solid var(--accent);border-radius:var(--radius);padding:14px 16px;margin-bottom:16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:var(--chipbg)}
-[data-theme="dark"] .supacard{background:rgba(16,185,129,.08)}
 *{margin:0;padding:0;box-sizing:border-box}
 html{scroll-behavior:smooth}
 body{font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:var(--bg);color:var(--ink);line-height:1.55;font-size:16px}
@@ -396,6 +394,8 @@ footer li{list-style:none;margin:6px 0}
 /* Админ-панель: контейнер всегда поверх всех слоёв */
 .adminshell{position:relative;z-index:10000}
 .adm-table{width:100%;border-collapse:collapse;font-size:13.5px}
+.specstab{width:100%;border-collapse:collapse;font-size:14px;margin-top:2px}.specstab td{padding:4px 10px 4px 0;vertical-align:top}.specstab td:first-child{color:var(--muted);white-space:nowrap}
+.tar-err{color:var(--danger);font-size:12.5px;margin-top:6px}
 .adm-table td,.adm-table th{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
 .adm-table input,.adm-table select,.adm-table textarea{padding:6px 8px;font-size:13px}
 .issue{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:8px 0;font-size:13.5px}
@@ -645,6 +645,7 @@ footer li{list-style:none;margin:6px 0}
 
 <!-- EmailJS SDK: отправка кода подтверждения (OTP) на e-mail -->
 <script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 
 <script>
 /* =====================================================
@@ -660,6 +661,18 @@ const SUPABASE_CONFIG = {
 const supabaseClient = (window.supabase && window.supabase.createClient)
   ? window.supabase.createClient(SUPABASE_CONFIG.URL, SUPABASE_CONFIG.ANON_KEY)
   : null;
+
+/* SUPABASE-состояние объявлено в начале скрипта (до функций и их вызовов),
+   чтобы избежать ошибки TDZ "can't access lexical declaration
+   'SB_PRODUCTS'/'SB_PROFILE' before initialization" при ранних вызовах
+   loadContent()/route()/curUser() из нижних строк скрипта */
+const sb = supabaseClient;
+const SB_UIDMAP_KEY='lva_uid_map';
+const SB_LEGAL={ 'ООО':'ooo', 'ИП':'ip', 'Самозанятый':'self' };
+const SB_LEGAL_REV={ ooo:'ООО', ip:'ИП', self:'Самозанятый' };
+let SB_PROFILE=null;
+let SB_ONLINE=false;
+let SB_PRODUCTS=[];
 
 /* =====================================================
    EMAILJS — ОТПРАВКА КОДА ПОДТВЕРЖДЕНИЯ (OTP) НА E-MAIL
@@ -873,24 +886,34 @@ function submitSellerProfile(){
     pendingData:data,submittedAt:new Date().toISOString(),rejectReason:null
   });
   if(first&&!pr.entity) u.sellerProfile=Object.assign({},u.sellerProfile,{pendingData:data});
+  if(sb&&SB_PROFILE&&SB_PROFILE.id===u.id){
+    try{
+      sb.from('profiles').update({ role:'seller', legal_type:SB_LEGAL_REV[data.legal]||'ООО',
+        company_name:data.entity||'', inn:data.inn||'', ogrn:data.ogrn||'', is_verified:false })
+        .eq('id',u.id).then(r=>{ if(r&&r.error) console.warn('profiles update:',r.error.message); },()=>{});
+    }catch(e){}
+  }
   saveUsers(); route();
   toast(pr.status==='approved'?'Изменения отправлены на проверку администратору':'Профиль отправлен на проверку — добавление товаров откроется после одобрения');
 }
 function approveSellerProfile(uid){
   const t=USERS.find(x=>x.id===uid); const pr=sellerProfileOf(t);
-  if(!t||!pr||!pr.pendingData) return;
-  Object.assign(pr,pr.pendingData,{status:'approved',pendingData:null,rejectReason:null,approvedAt:new Date().toISOString()});
+  if(!t||!pr) return;
+  if(!pr.pendingData&&!sb) return;
+  if(pr.pendingData) Object.assign(pr,pr.pendingData,{status:'approved',pendingData:null,rejectReason:null,approvedAt:new Date().toISOString()});
+  else { pr.status='approved'; pr.rejectReason=null; pr.approvedAt=new Date().toISOString(); }
   if(t.role==='seller') t.verified=true;
-  saveUsers(); route(); toast('Профиль продавца одобрен — товары разблокированы');
+  saveUsers(); sbProfileUpdate(uid,{is_verified:true}); route(); toast('Профиль продавца одобрен — товары разблокированы');
 }
 function rejectSellerProfile(uid){
   const t=USERS.find(x=>x.id===uid); const pr=sellerProfileOf(t);
   if(!t||!pr) return;
   const reason=prompt('Укажите причину отказа (сообщение продавцу):','Данные не соответствуют требованиям');
   if(reason===null) return;
+  if(!pr.pendingData&&!sb) return;
   pr.status=pr.status==='changes'?'approved':'rejected';
   pr.rejectReason=reason.trim()||'Причина не указана'; pr.pendingData=null;
-  saveUsers(); route(); toast('Изменения отклонены — продавцу отправлена причина');
+  saveUsers(); sbProfileUpdate(uid,{is_verified:pr.status==='approved'}); route(); toast('Изменения отклонены — продавцу отправлена причина');
 }
 function pendingSellers(){ return USERS.filter(u=>u.role==='seller'&&sellerProfileOf(u)&&(sellerProfileOf(u).status==='pending'||sellerProfileOf(u).status==='changes')); }
 function profileDiffRows(u){
@@ -923,25 +946,15 @@ function recoverSend(scope){
   const el=document.getElementById('recTarget_'+scope); if(!el) return;
   const v=(el.value||'').trim();
   el.closest('.field').classList.remove('bad');
-  if(!v){ el.closest('.field').classList.add('bad'); return; }
-  const u=findByLogin(v);
-  if(!u){ el.closest('.field').classList.add('bad'); toast('Аккаунт с таким e-mail или телефоном не найден'); return; }
-  if(isAdminUser(u)){
-    el.closest('.field').classList.add('bad');
-    const er=el.closest('.field').querySelector('.err');
-    if(er) er.textContent=T('Изменение пароля администратора доступно только после авторизации в Админ-панели');
-    toast(T('Изменение пароля администратора доступно только после авторизации в Админ-панели'));
-    return;
-  }
-  const code=sendOtp(v);
-  RECOVER[scope]={step:2,target:v,code:code,uid:u.id,sending:emailjsReady(),delivered:false};
-  route();
-  deliverOtpEmail(v,code).then(ok=>{
-    const st=RECOVER[scope]; if(!st||st.code!==code) return;
-    if(!emailjsReady()){ st.sending=false; return; }
-    if(ok){ st.delivered=true; route(); toast('Код отправлен на '+v); }
-    else { delete RECOVER[scope]; route(); toast('Не удалось отправить код на e-mail — проверьте настройки EmailJS'); }
-  });
+  if(!v||v.indexOf('@')<0){ el.closest('.field').classList.add('bad'); toast(T('Укажите e-mail, указанный при регистрации')); return; }
+  if(!sb||!sb.auth){ toast(T('Восстановление пароля недоступно: Supabase не подключён')); return; }
+  sb.auth.resetPasswordForEmail(v).then(res=>{
+    if(res&&res.error){ toast(res.error.message||T('Не удалось отправить письмо для восстановления')); return; }
+    delete RECOVER[scope];
+    if(AUTH_VIEW==='recover') AUTH_VIEW='login';
+    toast(T('Ссылка для сброса пароля отправлена на')+' '+v);
+    route();
+  }).catch(e=>{ toast((e&&e.message)||T('Не удалось отправить письмо для восстановления')); });
 }
 function recoverReset(scope){
   const root=document.getElementById('recBox_'+scope); if(!root) return;
@@ -1132,6 +1145,81 @@ function setLang(l){ LANG=l; localStorage.setItem('lva_lang',l); route(); }
 function T(s){ if(LANG==='ru') return s; const m=TR[s]; return (m&&m[LANG])?m[LANG]:s; }
 /* Словарь: ключ — исходная русская строка (точная или фразовый фрагмент) */
 const TR={
+'Supabase недоступен — вход временно невозможен':{vi:'Supabase không khả dụng — tạm thời không thể đăng nhập',en:'Supabase unavailable — sign-in temporarily unavailable',zh:'Supabase不可用，暂时无法登录'},
+'Supabase недоступен — регистрация временно невозможна':{vi:'Supabase không khả dụng — tạm thời không thể đăng ký',en:'Supabase unavailable — registration temporarily unavailable',zh:'Supabase不可用，暂时无法注册'},
+'Проверьте e-mail: подтвердите регистрацию по ссылке из письма, затем войдите':{vi:'Kiểm tra e-mail: xác nhận đăng ký qua liên kết trong thư, sau đó đăng nhập',en:'Check your e-mail: confirm registration via the link in the message, then sign in',zh:'请查收邮件：通过邮件中的链接确认注册，然后登录'},
+'Этот e-mail уже зарегистрирован':{vi:'E-mail này đã được đăng ký',en:'This e-mail is already registered',zh:'该邮箱已被注册'},
+'Ошибка регистрации':{vi:'Lỗi đăng ký',en:'Registration error',zh:'注册错误'},
+'Вход для администратора выполняется по учётной записи Supabase. Роли (super_admin, moderator) назначаются в таблице profiles.':{vi:'Đăng nhập quản trị viên được thực hiện qua tài khoản Supabase. Vai trò (super_admin, moderator) được gán trong bảng profiles.',en:'Admin sign-in uses a Supabase account. Roles (super_admin, moderator) are assigned in the profiles table.',zh:'管理员通过 Supabase 账户登录。角色（super_admin、moderator）在 profiles 表中设置。'},
+'Укажите e-mail, указанный при регистрации':{vi:'Nhập e-mail đã dùng khi đăng ký',en:'Enter the e-mail used at registration',zh:'请输入注册时使用的邮箱'},
+'Восстановление пароля недоступно: Supabase не подключён':{vi:'Khôi phục mật khẩu không khả dụng: Supabase chưa kết nối',en:'Password recovery unavailable: Supabase not connected',zh:'无法找回密码：未连接 Supabase'},
+'Ссылка для сброса пароля отправлена на':{vi:'Liên kết đặt lại mật khẩu đã được gửi tới',en:'Password reset link sent to',zh:'密码重置链接已发送至'},
+'Не удалось отправить письмо для восстановления':{vi:'Không thể gửi thư khôi phục',en:'Failed to send recovery e-mail',zh:'无法发送找回邮件'},
+'Не удалось оформить заказ в базе':{vi:'Không thể tạo đơn hàng trong cơ sở dữ liệu',en:'Failed to create the order in the database',zh:'无法在数据库中创建订单'},
+'Изменять тарифы может только супер-администратор':{vi:'Chỉ quản trị viên cấp cao mới được thay đổi biểu phí',en:'Only a super admin can change tariffs',zh:'只有超级管理员可以修改费率'},
+'Тарифы сохранены и синхронизированы с базой':{vi:'Biểu phí đã lưu và đồng bộ với cơ sở dữ liệu',en:'Tariffs saved and synced to the database',zh:'费率已保存并同步到数据库'},
+'Тарифы сохранены (локально)':{vi:'Biểu phí đã lưu (cục bộ)',en:'Tariffs saved (locally)',zh:'费率已保存（本地）'},
+'E-mail не подтверждён — проверьте письмо со ссылкой подтверждения':{vi:'E-mail chưa xác nhận — kiểm tra thư chứa liên kết xác nhận',en:'E-mail not confirmed — check the confirmation message',zh:'邮箱未确认——请查收确认邮件'},
+'Артикул':{vi:'Mã hàng',en:'SKU',zh:'货号'},
+'Артикул (SKU)':{vi:'Mã hàng (SKU)',en:'SKU',zh:'货号 (SKU)'},
+'Штрихкод':{vi:'Mã vạch',en:'Barcode',zh:'条形码'},
+'Габариты упаковки (Д × Ш × В)':{vi:'Kích thước đóng gói (D × R × C)',en:'Package dimensions (L × W × H)',zh:'包装尺寸（长×宽×高）'},
+'Габариты упаковки: Д × Ш × В, см':{vi:'Kích thước đóng gói: D × R × C, cm',en:'Package dimensions: L × W × H, cm',zh:'包装尺寸：长×宽×高，厘米'},
+'Вес в упаковке':{vi:'Trọng lượng đóng gói',en:'Package weight',zh:'包装重量'},
+'Вес в упаковке, г':{vi:'Trọng lượng đóng gói, g',en:'Package weight, g',zh:'包装重量，克'},
+'Код ТН ВЭД ЕАЭС':{vi:'Mã HS EAEU',en:'EAEU HS code',zh:'欧亚海关编码'},
+'Код ТН ВЭД ЕАЭС (10 цифр)':{vi:'Mã HS EAEU (10 chữ số)',en:'EAEU HS code (10 digits)',zh:'欧亚海关编码（10位数字）'},
+'Код ТН ВЭД — 10 цифр':{vi:'Mã HS phải gồm 10 chữ số',en:'HS code must be 10 digits',zh:'海关编码应为10位数字'},
+'Скопировать':{vi:'Sao chép',en:'Copy',zh:'复制'},
+'Скопировано':{vi:'Đã sao chép',en:'Copied',zh:'已复制'},
+'Массовая загрузка Excel (.xlsx)':{vi:'Tải lên hàng loạt từ Excel (.xlsx)',en:'Bulk Excel (.xlsx) import',zh:'Excel (.xlsx) 批量导入'},
+'📥 Скачать шаблон Excel (.xlsx)':{vi:'📥 Tải mẫu Excel (.xlsx)',en:'📥 Download Excel template (.xlsx)',zh:'📥 下载 Excel 模板 (.xlsx)'},
+'📤 Экспорт товаров в Excel':{vi:'📤 Xuất sản phẩm ra Excel',en:'📤 Export products to Excel',zh:'📤 商品导出为 Excel'},
+'📂 Импорт из Excel (.xlsx)':{vi:'📂 Nhập từ Excel (.xlsx)',en:'📂 Import from Excel (.xlsx)',zh:'📂 从 Excel 导入'},
+'Шаблон скачан':{vi:'Đã tải mẫu',en:'Template downloaded',zh:'模板已下载'},
+'Каталог выгружен в Excel':{vi:'Đã xuất danh mục ra Excel',en:'Catalog exported to Excel',zh:'目录已导出为 Excel'},
+'Файл пуст или не подходит':{vi:'Tệp trống hoặc không hợp lệ',en:'File is empty or invalid',zh:'文件为空或格式无效'},
+'Не удалось прочитать файл':{vi:'Không thể đọc tệp',en:'Could not read the file',zh:'无法读取文件'},
+'Импорт завершен: добавлено {a}, обновлено {b}':{vi:'Nhập hoàn tất: thêm {a}, cập nhật {b}',en:'Import finished: added {a}, updated {b}',zh:'导入完成：新增 {a}，更新 {b}'},
+'Импорт обновляет товары с совпадающим Артикулом и добавляет новые; порядок столбцов — как в шаблоне.':{vi:'Nhập sẽ cập nhật sản phẩm trùng Mã hàng và thêm sản phẩm mới; thứ tự cột giống mẫu.',en:'Import updates products with a matching SKU and adds new ones; column order as in the template.',zh:'导入会更新货号匹配的商品并新增商品；列顺序与模板一致。'},
+'Товар из Excel':{vi:'Sản phẩm từ Excel',en:'Product from Excel',zh:'来自 Excel 的商品'},
+'Настройки тарифов и комиссий':{vi:'Thiết lập phí và cước',en:'Tariffs & commissions',zh:'费率与佣金设置'},
+'💰 Тарифы и комиссии':{vi:'💰 Phí và cước',en:'💰 Tariffs & commissions',zh:'💰 费率与佣金'},
+'Тарифы для продавца':{vi:'Biểu phí cho người bán',en:'Seller tariffs',zh:'卖家费率'},
+'Комиссия с продажи, %':{vi:'Phí khi bán được, %',en:'Sales commission, %',zh:'成交佣金，%'},
+'Комиссия при возврате, %':{vi:'Phí khi hoàn hàng, %',en:'Refund commission, %',zh:'退货佣金，%'},
+'По умолчанию':{vi:'Mặc định',en:'Default',zh:'默认'},
+'применяется, если для категории не задана своя ставка':{vi:'áp dụng khi danh mục chưa có mức riêng',en:'applied when no category-specific rate is set',zh:'当该分类未设置费率时适用'},
+'Новая категория для тарифа':{vi:'Danh mục mới cho biểu phí',en:'New category for tariffs',zh:'新增费率分类'},
+'Название категории':{vi:'Tên danh mục',en:'Category name',zh:'分类名称'},
+'Тарифы для покупателя':{vi:'Biểu phí cho người mua',en:'Buyer tariffs',zh:'买家费率'},
+'Доставка при покупке, ₽':{vi:'Phí giao hàng khi mua, ₽',en:'Delivery fee on purchase, ₽',zh:'购买时运费，₽'},
+'Обратная доставка при отказе (ПВЗ), ₽':{vi:'Phí hoàn về khi từ chối (điểm nhận hàng), ₽',en:'Return shipping before pickup confirmation, ₽',zh:'签收前退货运费，₽'},
+'Удержание при возврате после получения, %':{vi:'Khấu trừ khi hoàn hàng sau khi đã nhận, %',en:'Fee for return after receiving, %',zh:'签收后退货扣款，%'},
+'Срок возврата после получения, дней':{vi:'Thời hạn hoàn hàng sau khi nhận, ngày',en:'Return window after receiving, days',zh:'签收后退货期限，天'},
+'Сохранить тарифы':{vi:'Lưu biểu phí',en:'Save tariffs',zh:'保存费率'},
+'Тарифы сохранены':{vi:'Đã lưu biểu phí',en:'Tariffs saved',zh:'费率已保存'},
+'Проверьте значения тарифов':{vi:'Kiểm tra giá trị biểu phí',en:'Check tariff values',zh:'请检查费率数值'},
+'Комиссия площадки':{vi:'Phí sàn',en:'Platform fee',zh:'平台佣金'},
+'Комиссия площадки (прогноз)':{vi:'Phí sàn (dự kiến)',en:'Platform fee (estimate)',zh:'平台佣金（预计）'},
+'Комиссия при возврате':{vi:'Phí hoàn hàng',en:'Refund fee',zh:'退货佣金'},
+'К выплате за вычетом комиссии':{vi:'Thực nhận sau khi trừ phí',en:'Net payout after fee',zh:'扣除佣金后收入'},
+'Число не меньше 0':{vi:'Số không nhỏ hơn 0',en:'Number not less than 0',zh:'数字不小于0'},
+'Число от 0 до 100':{vi:'Số từ 0 đến 100',en:'Number from 0 to 100',zh:'0到100之间的数字'},
+'Целое число больше 0':{vi:'Số nguyên lớn hơn 0',en:'Integer greater than 0',zh:'大于0的整数'},
+'Категория добавлена':{vi:'Đã thêm danh mục',en:'Category added',zh:'分类已添加'},
+'Доставка при покупке':{vi:'Giao hàng khi mua',en:'Delivery on purchase',zh:'购买配送'},
+'бесплатно при заказе от 2 500 ₽':{vi:'miễn phí cho đơn từ 2 500 ₽',en:'free for orders from 2 500 ₽',zh:'订单满 2 500 ₽ 免运费'},
+'бесплатно от 2 500 ₽':{vi:'miễn phí từ 2 500 ₽',en:'free from 2 500 ₽',zh:'满 2 500 ₽ 免运费'},
+'Возврат до подтверждения получения (ПВЗ)':{vi:'Hoàn hàng trước khi xác nhận đã nhận (điểm nhận hàng)',en:'Return before pickup confirmation (pickup point)',zh:'确认收货前退货（取货点）'},
+'Возврат после получения':{vi:'Hoàn hàng sau khi nhận',en:'Return after receiving',zh:'签收后退货'},
+'от стоимости товара':{vi:'trên giá trị đơn hàng',en:'of the product price',zh:'占商品价格比例'},
+'дней':{vi:'ngày',en:'days',zh:'天'},
+'Актуальные тарифы':{vi:'Biểu phí hiện tại',en:'Current tariffs',zh:'当前费率'},
+'При дистанционной торговле вы вправе отказаться от товара в течение 7 дней после получения (ст. 26.1 Закона РФ «О защите прав потребителей»)':{vi:'Khi mua từ xa, bạn có quyền từ chối hàng trong vòng 7 ngày sau khi nhận (Điều 26.1 Luật Bảo vệ quyền lợi người tiêu dùng Nga)',en:'For distance purchases you may cancel within 7 days after receiving (Art. 26.1 of the Russian Consumer Protection Law)',zh:'远程购物时，您有权在签收后7天内退货（俄罗斯《消费者权益保护法》第26.1条）'},
+'Бесплатно':{vi:'Miễn phí',en:'Free',zh:'免运费'},
+'с выкупленного заказа':{vi:'từ đơn đã nhận hàng',en:'for fulfilled orders',zh:'针对已完成订单'},
+'при отмене заказа':{vi:'khi đơn bị hủy',en:'for canceled orders',zh:'针对取消订单'},
 'Главная':{vi:'Trang chủ',en:'Home',zh:'首页'},
 'Каталог':{vi:'Danh mục',en:'Catalog',zh:'商品目录'},
 'Косметика':{vi:'Mỹ phẩm',en:'Cosmetics',zh:'美妆'},
@@ -1788,14 +1876,14 @@ function cardHTML(p){
   const out=availableQty(p)<=0;
   return `<div class="card">
     <div class="ph ${p.gradCss.replace('background:','bg')}" style="${p.gradCss}">
-      ${p.img?`${p.e}<img class="phimg" src="${esc(normalizeImageUrl(p.img))}" alt="${esc(p.name)}" loading="lazy" onerror="this.remove()">`:p.e}
+      ${p.img?`${p.e}<img class="phimg" src="${esc(normalizeImageUrl(p.img))}" alt="${esc(prodName(p))}" loading="lazy" onerror="this.remove()">`:p.e}
       <button class="favbtn ${isFav(p.id)?'on':''}" onclick="toggleFav('${p.id}')" title="В избранное">${isFav(p.id)?'♥':'♡'}</button>
       ${p.tag?`<span class="tag${p.tag==='new'?' new':''}">${p.tag==='sale'?'−'+Math.round((1-p.price/p.old)*100)+'%':p.tag==='hit'?'ХИТ':'NEW'}</span>`:''}
       ${out?'<span class="tag">Закончился</span>':''}
     </div>
     <div class="cbody">
       <div class="ccat">${catLabel(p)}${p.sellerName?' · '+esc(p.sellerName):''}</div>
-      <a class="cname" href="#/product/${p.id}">${esc(p.name)}</a>
+      <a class="cname" href="#/product/${p.id}">${esc(prodName(p))}</a>
       <div class="price">${hasVariants(p)?`от ${fmt(minVarPrice(p))}`:fmt(p.price)}${p.old&&!hasVariants(p)?`<small>${fmt(p.old)}</small>`:''}</div>
       <div class="cbtns">
         ${out?`<button class="btn btn-ghost btn-sm" disabled style="opacity:.5;cursor:not-allowed">Нет в наличии</button>`:hasVariants(p)?`<a class="btn btn-dark btn-sm" href="#/product/${p.id}">Выбрать вариант</a>`:`<button class="btn btn-dark btn-sm" onclick='addCart("${p.id}",{},1)'>В корзину</button><button class="btn btn-ghost btn-sm" onclick='openQbuy("${p.id}")'>Купить в 1 клик</button>`}
@@ -1820,6 +1908,31 @@ function countSearch(q){
   const sq=q.toLowerCase();
   P.forEach(p=>{ if(!p.hidden&&(p.name.toLowerCase().includes(sq)||p.brand.toLowerCase().includes(sq))) bumpPop(p.id); });
 }
+
+/* ---------- Тарифы и комиссии (localStorage) ---------- */
+const TAR_KEY='lva_tariffs';
+const DEFAULT_TARIFFS={seller:{sell:10,refund:0,cats:{}},buyer:{delivery:50,returnBefore:5,returnAfter:10,returnDays:7}};
+function loadTariffs(){
+  let t=null; try{ t=JSON.parse(localStorage.getItem(TAR_KEY)||'null'); }catch(e){}
+  t=Object.assign({},DEFAULT_TARIFFS,t||{});
+  t.seller=Object.assign({},DEFAULT_TARIFFS.seller,t.seller||{}); t.seller.cats=t.seller.cats||{};
+  t.buyer=Object.assign({},DEFAULT_TARIFFS.buyer,t.buyer||{});
+  return t;
+}
+function saveTariffs(t){ try{ localStorage.setItem(TAR_KEY,JSON.stringify(t)); }catch(e){} }
+function tariffOf(cat){
+  const t=loadTariffs(); const c=(cat&&t.seller.cats[cat])||null;
+  return {sell:(c&&c.sell!=null&&!isNaN(+c.sell))?+c.sell:+t.seller.sell, refund:(c&&c.refund!=null&&!isNaN(+c.refund))?+c.refund:+t.seller.refund};
+}
+function itemFee(it){
+  const p=getP(it.pid); const r=tariffOf(p?p.cat:undefined);
+  const amt=(+it.price||0)*(+it.qty||0);
+  return {cat:p?p.cat:null, amount:amt, sellPct:r.sell, fee:Math.round(amt*r.sell)/100, refundPct:r.refund, refundFee:Math.round(amt*r.refund)/100};
+}
+function buyerDeliveryFee(){ const v=+loadTariffs().buyer.delivery; return isFinite(v)&&v>=0?v:0; }
+function deliveryFeeForCart(){ return cartSum()>=2500?0:buyerDeliveryFee(); }
+function fmtMsg(key,vars){ let s=T(key); Object.keys(vars||{}).forEach(k=>{ s=s.split('{'+k+'}').join(vars[k]); }); return s; }
+function prodName(p){ if(!p) return ''; if(LANG!=='ru'){ const k=LANG==='vi'?'nameVi':LANG==='en'?'nameEn':'nameZh'; if(p[k]) return p[k]; } return p.name; }
 
 /* ---------- Каталог ---------- */
 let state={cat:'all',sub:'',min:'',max:'',size:null,color:null,sort:'pop',q:'',seller:''};
@@ -1928,17 +2041,17 @@ function renderProduct(id){
   const ims=imgsOf(p);
   app.innerHTML=`
   <div class="wrap pagehead">
-    <div class="bcrumbs"><a href="#/">Главная</a> / <a href="#/catalog">Каталог</a> / <a href="#/catalog?cat=${p.cat}">${esc(catLabel(p))}</a> / ${esc(p.name)}</div>
+    <div class="bcrumbs"><a href="#/">Главная</a> / <a href="#/catalog">Каталог</a> / <a href="#/catalog?cat=${p.cat}">${esc(catLabel(p))}</a> / ${esc(prodName(p))}</div>
   </div>
   <div class="wrap pd">
     <div><div class="pdph" style="${p.gradCss}" id="pdGallery" data-pid="${p.id}" data-idx="0">${ims.length?`
-      <div class="pdtrack" id="pdTrack">${ims.map(u=>`<img class="pdphimg" src="${esc(u)}" alt="${esc(p.name)}" loading="lazy" draggable="false" onerror="this.style.opacity=0">`).join('')}</div>
+      <div class="pdtrack" id="pdTrack">${ims.map(u=>`<img class="pdphimg" src="${esc(u)}" alt="${esc(prodName(p))}" loading="lazy" draggable="false" onerror="this.style.opacity=0">`).join('')}</div>
       ${ims.length>1?`<button class="pnav prev" type="button" aria-label="Предыдущее фото" onclick="galGo(-1)">‹</button><button class="pnav next" type="button" aria-label="Следующее фото" onclick="galGo(1)">›</button><div class="pddots">${ims.map((_,i)=>`<button class="pdot ${i===0?'on':''}" type="button" onclick="galSet(${i})"></button>`).join('')}</div><div class="pdcounter" id="pdCounter">1 / ${ims.length}</div>`:''}`:p.e}
       <button class="favbtn ${isFav(p.id)?'on':''}" style="font-size:22px;width:44px;height:44px" onclick="toggleFav('${p.id}')">${isFav(p.id)?'♥':'♡'}</button></div>
       ${ims.length>1?`<div class="pdthumbs">${ims.map((u,i)=>`<img class="pdthumb ${i===0?'on':''}" src="${esc(u)}" alt="" loading="lazy" onerror="this.remove()" onclick="galSet(${i})">`).join('')}</div>`:''}</div>
     <div>
       <div class="ccat">${catLabel(p)} · ${esc(p.brand)}</div>
-      <h1>${esc(p.name)}</h1>
+      <h1>${esc(prodName(p))}</h1>
       <div class="stars">★★★★★ <span style="color:var(--muted);font-size:13px">4.9 · 27 отзывов</span></div>
       <div class="sellershop"><span class="shopico" aria-hidden="true">🏫</span><span class="shopinfo"><span class="shoplbl">Продавец: </span><a class="shopname" href="${p.sellerId?'#/catalog?seller='+encodeURIComponent(p.sellerId):'#/catalog'}" title="Показать все товары продавца">${esc(sellerStore(p.sellerId))}</a></span>${p.sellerId&&sellerVerified(p.sellerId)?'<span class="vbadge">✓ Проверенный продавец</span>':''}</div>
       <div class="big" id="pdPrice">${hasVariants(p)?`<small style="color:var(--muted);font-size:16px;font-weight:500">от </small>`+fmt(minVarPrice(p)):fmt(p.price)}${p.old&&!hasVariants(p)?` <small style="color:var(--muted);font-size:16px;text-decoration:line-through;font-weight:500">${fmt(p.old)}</small>`:''}</div>
@@ -1963,6 +2076,7 @@ function renderProduct(id){
       <div class="pdinfo">
         <div><h3>Описание</h3><p>${esc(p.desc)}</p></div>
         <div><h3>Способ применения / уход</h3><p>${esc(p.usage)}</p></div>
+        ${specsBlockHTML(p)}
         <div>
           <h3>Доставка и оплата</h3>
           <ul>
@@ -2071,9 +2185,9 @@ function renderCart(){
     <div>
       ${cart.map(i=>{const p=getP(i.id);const o=[i.opts.vg&&i.opts.vlabel?i.opts.vg+': '+i.opts.vlabel:'',i.opts.size,i.opts.color].filter(Boolean).join(' · ');return `
       <div class="citem">
-        <div class="mini" style="${p.gradCss}">${p.img?`<img src="${esc(normalizeImageUrl(p.img))}" alt="${esc(p.name)}" onerror="this.remove()">`:p.e}</div>
+        <div class="mini" style="${p.gradCss}">${p.img?`<img src="${esc(normalizeImageUrl(p.img))}" alt="${esc(prodName(p))}" onerror="this.remove()">`:p.e}</div>
         <div>
-          <a class="cname" href="#/product/${p.id}" style="display:block">${esc(p.name)}</a>
+          <a class="cname" href="#/product/${p.id}" style="display:block">${esc(prodName(p))}</a>
           ${o?`<div style="font-size:13px;color:var(--muted)">${esc(o)}</div>`:''}
           <div style="font-size:13px;color:var(--muted)">${fmt(i.opts.vprice!==undefined?i.opts.vprice:p.price)} за шт.</div>
           <div style="margin-top:8px"><a href="#" onclick="delItem('${i.key}');return false" style="color:var(--danger);font-size:13px">Удалить</a></div>
@@ -2087,10 +2201,11 @@ function renderCart(){
     <div class="summary">
       <h3 style="margin-bottom:10px">Итого</h3>
       <div class="row"><span>Товары (${cartCount()})</span><b>${fmt(cartSum())}</b></div>
-      <div class="row"><span>Доставка</span><span>от ${cartSum()>=2500?'0 ₽ (бесплатно)':'180 ₽'}</span></div>
-      <div class="row total"><span>К оплате</span><span>${fmt(cartSum()>=2500?cartSum():cartSum()+180)}</span></div>
+      <div class="row"><span>${T('Доставка')}</span><span>${deliveryFeeForCart()?fmt(deliveryFeeForCart()):T('Бесплатно')}</span></div>
+      <div class="row total"><span>К оплате</span><span>${fmt(cartSum()+deliveryFeeForCart())}</span></div>
       <a class="btn btn-primary btn-wide" href="#/checkout" style="margin-top:14px">Оформить заказ</a>
-      <p style="font-size:12px;color:var(--muted);margin-top:10px">Нажимая «Оформить заказ», вы принимаете условия <a href="#/offer">публичной оферты</a>.</p>
+      <p style="font-size:12px;color:var(--muted);margin-top:10px">${termsShortHTML()}</p>
+      <p style="font-size:12px;color:var(--muted)">Нажимая «Оформить заказ», вы принимаете условия <a href="#/offer">публичной оферты</a>.</p>
     </div>
   </div>`;
 }
@@ -2134,9 +2249,10 @@ function renderCheckout(){
     </form>
     <div class="summary">
       <h3 style="margin-bottom:12px">Ваш заказ</h3>
-      ${cart.map(i=>{const p=getP(i.id);const vp=i.opts.vprice!==undefined?i.opts.vprice:p.price;const o=[i.opts.vg&&i.opts.vlabel?i.opts.vg+': '+i.opts.vlabel:'',i.opts.size,i.opts.color].filter(Boolean).join(' · ');return `<div class="row"><span>${esc(p.name)}${o?' ('+esc(o)+')':''} × ${i.qty}</span><b>${fmt(vp*i.qty)}</b></div>`}).join('')}
-      <div class="row total"><span>К оплате</span><span>${fmt(cartSum())}</span></div>
-      <p style="font-size:12.5px;color:var(--muted);margin-top:12px">Итоговая стоимость доставки рассчитается при выборе пункта выдачи после подтверждения заказа.</p>
+      ${cart.map(i=>{const p=getP(i.id);const vp=i.opts.vprice!==undefined?i.opts.vprice:p.price;const o=[i.opts.vg&&i.opts.vlabel?i.opts.vg+': '+i.opts.vlabel:'',i.opts.size,i.opts.color].filter(Boolean).join(' · ');return `<div class="row"><span>${esc(prodName(p))}${o?' ('+esc(o)+')':''} × ${i.qty}</span><b>${fmt(vp*i.qty)}</b></div>`}).join('')}
+      <div class="row"><span>${T('Доставка')}</span><span>${deliveryFeeForCart()?fmt(deliveryFeeForCart()):T('Бесплатно')}</span></div>
+      <div class="row total"><span>К оплате</span><span>${fmt(cartSum()+deliveryFeeForCart())}</span></div>
+      <p style="font-size:12.5px;color:var(--muted);margin-top:12px">${termsShortHTML()}</p>
     </div>
   </div>`;
   const usr=curUser();
@@ -2155,7 +2271,7 @@ function bindOrderForm(){
       r.closest('.radio').classList.add('sel');
     });
   });
-  f.addEventListener('submit',e=>{
+  f.addEventListener('submit',async e=>{
     e.preventDefault();
     let ok=true;
     const req=[['fName','fName'],['fPhone','fPhone'],['fCity','fCity'],['fAddr','fAddr']];
@@ -2175,9 +2291,30 @@ function bindOrderForm(){
        клиент делает window.location = redirectUrl.
        НИКОГДА не вызывайте Init из браузера с терминальным ключом — только с вашего бэкенда. */
     const num='LVA-'+Date.now().toString().slice(-8);
-    const total=cartSum();
+    const delivery=deliveryFeeForCart();
+    const total=cartSum()+delivery;
     const usr=curUser();
-    /* Сохраняем заказ и уменьшаем остатки у товаров продавцов */
+    /* Оформление заказа — только через серверную RPC-функцию create_secure_order.
+       Прямой insert в таблицу orders с клиента запрещён (RLS). */
+    const shipVal=document.querySelector('input[name=ship]:checked').value;
+    const phoneVal=document.getElementById('fPhone').value.trim();
+    const addrVal=[document.getElementById('fCity').value.trim(),document.getElementById('fAddr').value.trim()].filter(Boolean).join(', ');
+    let sbOk=false, sbErr='', sbOrderId=null;
+    if(sb&&SB_PROFILE){
+      const groups={};
+      cart.forEach(i=>{ groups[i.id]=(groups[i.id]||0)+i.qty; });
+      for(const pid of Object.keys(groups)){
+        const p=getP(pid); if(!p) continue;
+        const uuid=p.sbRow?p.id:sbUidMap()[pid];
+        if(!uuid) continue;
+        const res=await createSecureOrderRemote(uuid,groups[pid],shipVal,addrVal,phoneVal);
+        if(res&&res.__error){ sbErr=res.__error; break; }
+        if(res&&res.id) sbOrderId=res.id;
+        sbOk=true;
+      }
+      if(sbErr){ toast(T('Не удалось оформить заказ в базе')+': '+sbErr); return; }
+    }
+    /* Локальная копия заказа — офлайн-кэш интерфейса */
     const os=ordersAll();
     os.push({id:num,date:new Date().toISOString(),userId:usr?usr.id:null,
       name:document.getElementById('fName').value.trim(),
@@ -2189,7 +2326,10 @@ function bindOrderForm(){
       pay:document.querySelector('input[name=pay]:checked').value,
       note:document.getElementById('fNote').value.trim(),
       items:cart.map(i=>{const p=getP(i.id);const vp=i.opts.vprice!==undefined?i.opts.vprice:p.price;return{pid:p.id,name:p.name,price:vp,qty:i.qty,vid:i.opts.vid||null,vlabel:i.opts.vlabel||null,vg:i.opts.vg||null,opts:i.opts,sellerId:p.sellerId||null};}),
-      total,status:'new'});
+      total,delivery,subtotal:cartSum(),
+      commission:cart.reduce((s,i)=>{ const p=getP(i.id); if(!p) return s; const vp=i.opts.vprice!==undefined?i.opts.vprice:p.price; const r=tariffOf(p.cat); const amt=(+vp||0)*(+i.qty||0); return s+Math.round(amt*r.sell)/100; },0),
+      delivery_method:shipVal,delivery_address:addrVal,buyer_phone:phoneVal,
+      sbOrderId:sbOrderId,sbSynced:sbOk,status:'new'});
     saveOrders(os);
     cart.forEach(i=>{ const p=getP(i.id); if(p) consumeStockV(p.id,i.opts.vid,i.qty); });
     cart=[]; saveCart();
@@ -2276,6 +2416,15 @@ function renderPrivacy(){
 function renderDelivery(){
   app.innerHTML=`<div class="wrap pagehead"><h1>Доставка и возврат</h1></div>
   <div class="wrap doc" data-ntr>
+    <div class="okbox" style="margin-bottom:18px">
+      <h3 style="margin-top:0">${T('Актуальные тарифы')}</h3>
+      <ul style="margin:6px 0 0">
+        <li>${T('Доставка при покупке')}: ${fmt(loadTariffs().buyer.delivery)}${loadTariffs().buyer.delivery?' · '+T('бесплатно при заказе от 2 500 ₽'):''}</li>
+        <li>${T('Возврат до подтверждения получения (ПВЗ)')}: ${fmt(loadTariffs().buyer.returnBefore)}</li>
+        <li>${T('Возврат после получения')}: ${loadTariffs().buyer.returnAfter}% ${T('от стоимости товара')} ${T('в течение')} ${loadTariffs().buyer.returnDays} ${T('дней')}</li>
+        <li>${T('При дистанционной торговле вы вправе отказаться от товара в течение 7 дней после получения (ст. 26.1 Закона РФ «О защите прав потребителей»)')}</li>
+      </ul>
+    </div>
     <h2>1. Способы доставки</h2>
     <ul>
       <li><b>CDEK</b> — пункты выдачи и курьер: 2–5 рабочих дней, от 250 ₽.</li>
@@ -2308,7 +2457,11 @@ const P0=JSON.parse(JSON.stringify(P)); // эталон каталога для 
 function isAdmin(){ const u=curUser(); return !!u&&u.role==='admin'; }
 function loadContent(){
   P.length=0;
-  P.push(...P0.map(p=>JSON.parse(JSON.stringify(p))));
+  if(SB_PRODUCTS.length){
+    SB_PRODUCTS.forEach(p=>P.push(JSON.parse(JSON.stringify(p))));
+  } else {
+    P.push(...P0.map(p=>JSON.parse(JSON.stringify(p))));
+  }
   P.forEach(p=>{ const o=PROD_OV[p.id]; if(o) Object.assign(p,o); });
   CUSTOMS.forEach(c=>{ if(!P.find(p=>p.id===c.id)) P.push(JSON.parse(JSON.stringify(c))); });
   P.forEach(p=>{
@@ -2431,6 +2584,15 @@ function prodFieldsHTML(d,isNew){
       <div style="color:var(--muted);font-size:12.5px;margin-top:4px">Поддерживаются прямые ссылки на фото и публичные ссылки Яндекс Диска (disk.yandex.ru / yadi.sk)</div>
       <label class="btn btn-ghost btn-sm uplbtn" style="margin-top:6px">📷 Загрузить с компьютера<input type="file" accept="image/*" multiple class="pf-imgfiles" onchange="addFilesImgs(this,'${d.id}')" style="display:none"></label></div>
     <div class="frow">
+      <div><label class="fl">${T('Артикул (SKU)')}</label><input class="pf-article" value="${esc(d.article||'')}"></div>
+      <div><label class="fl">${T('Штрихкод')}</label><input class="pf-barcode" value="${esc(d.barcode||'')}"></div>
+    </div>
+    <div class="frow">
+      <div><label class="fl">${T('Габариты упаковки: Д × Ш × В, см')}</label><div style="display:flex;gap:6px"><input class="pf-lencm" type="text" inputmode="decimal" placeholder="Д" style="width:70px" value="${d.length_cm??''}"><input class="pf-widcm" type="text" inputmode="decimal" placeholder="Ш" style="width:70px" value="${d.width_cm??''}"><input class="pf-hgtcm" type="text" inputmode="decimal" placeholder="В" style="width:70px" value="${d.height_cm??''}"></div></div>
+      <div><label class="fl">${T('Вес в упаковке, г')}</label><input class="pf-wgtg" type="text" inputmode="decimal" value="${d.weight_g??''}"></div>
+    </div>
+    <div><label class="fl">${T('Код ТН ВЭД ЕАЭС (10 цифр)')}</label><input class="pf-tnved" inputmode="numeric" maxlength="10" value="${esc(d.tn_ved||'')}"><div class="err">${T('Код ТН ВЭД — 10 цифр')}</div></div>
+    <div class="frow">
       <div class="field"><label class="fl">Остаток FBS (склад), шт.</label><input class="pf-stock" type="text" inputmode="numeric" value="${d.stock!==undefined?d.stock:''}"><div class="err">Остаток — целое число не меньше 0</div></div>
       <div class="field"><label class="fl">Возвраты RTS — новых, шт.</label><input class="pf-rts" type="text" inputmode="numeric" placeholder="0" value=""><div class="err">Введите целое число больше 0</div></div>
       ${varsEditorHTML('pf',d)}
@@ -2454,12 +2616,15 @@ function readPF(root,pid){
   const list=s=>g(s).split(',').map(x=>x.trim()).filter(Boolean);
   const stockRaw=g('stock')===''?'':(g('stock')||'').replace(/[^\d]/g,'');
   const rtsNew=parseInt((g('rts')||'').replace(/[^\d]/g,''),10)||0;
+  const numF=cl=>{ const v=g(cl); if(v==='') return undefined; const t=v.replace(',','.'); return isFinite(+t)?+t:undefined; };
   return {
     name:g('name')||'Без названия', brand:g('brand'), cat:cv.cat, sub:cv.sub,
     tag:g('tag')||null, price:parsePrice(g('price')),
     old:g('old')===''?null:parsePrice(g('old')),
     e:g('e')||'🛍️', colors:list('colors'), sizes:list('sizes'), desc:g('desc'), usage:g('usage'),
-    imgs:(FORM_IMGS[pid]||[]).slice().map(normalizeImageUrl), stock:stockRaw===''?undefined:parseInt(stockRaw,10), rtsNew
+    imgs:(FORM_IMGS[pid]||[]).slice().map(normalizeImageUrl), stock:stockRaw===''?undefined:parseInt(stockRaw,10), rtsNew,
+    article:g('article'), barcode:g('barcode'), tn_ved:g('tnved'),
+    length_cm:numF('lencm'), width_cm:numF('widcm'), height_cm:numF('hgtcm'), weight_g:numF('wgtg')
   };
 }
 function saveProduct(id,isNew,rootOverride){
@@ -2470,23 +2635,32 @@ function saveProduct(id,isNew,rootOverride){
   if(!vv.variants.length&&(o.price===null||o.price<=0)){ root.querySelector('.pf-price').closest('.field').classList.add('bad'); toast('Укажите цену больше 0 — например 1500'); return; }
   if(!vv.variants.length&&o.old!==null&&o.old<=o.price){ root.querySelector('.pf-old').closest('.field').classList.add('bad'); toast('Старая цена должна быть больше текущей'); return; }
   if(!vv.variants.length&&o.stock!==undefined&&(o.stock<0||!Number.isInteger(o.stock))){ root.querySelector('.pf-stock').closest('.field').classList.add('bad'); toast('Остаток FBS — целое число не меньше 0'); return; }
+  if(o.tn_ved&&!/^\d{10}$/.test(o.tn_ved)){ const el=root.querySelector('.pf-tnved'); if(el&&el.closest('.field')) el.closest('.field').classList.add('bad'); toast('Код ТН ВЭД — 10 цифр'); return; }
   if(o.imgs.length){ o.img=o.imgs[0]; if(o.imgs.length<2) delete o.imgs; } else { delete o.img; delete o.imgs; }
   const rtsNew=o.rtsNew; delete o.rtsNew;
   if(o.old===null) delete o.old;
   if(o.stock===undefined) delete o.stock;
   if(o.sub===null) delete o.sub;
   if(o.tag===null) delete o.tag;
+  if(!o.article) delete o.article;
+  if(!o.barcode) delete o.barcode;
+  if(!o.tn_ved) delete o.tn_ved;
+  ['length_cm','width_cm','height_cm','weight_g'].forEach(k=>{ if(o[k]===undefined) delete o[k]; });
   if(vv.variants.length){ o.vg=vv.vg; o.variants=vv.variants; applyVarRts(o); o.price=Math.min.apply(null,o.variants.map(v=>v.price)); } else { o.vg=''; o.variants=[]; }
   if(isNew){
     o.id=id; o.grad=['#f2f2ef','#e0e0da'];
     applyVarPrice(o); CUSTOMS.push(o); saveProds(); loadContent();
     if(rtsNew>0&&!hasVariants(o)) pushRts(id,rtsNew);
+    const st=SB_PROFILE?(SB_PROFILE.sbRole==='seller'?'pending':'approved'):'pending';
+    sbSaveProduct(o,st);
     toast('Товар добавлен в каталог'); route();
   } else {
     applyVarPrice(o); PROD_OV[id]=Object.assign(PROD_OV[id]||{},o);
     const p=getP(id); Object.assign(p,o);
     saveProds(); loadContent();
     if(rtsNew>0&&!hasVariants(p)) pushRts(id,rtsNew);
+    const st=SB_PROFILE?(SB_PROFILE.sbRole==='seller'?'pending':undefined):undefined;
+    sbSaveProduct(p,st);
     toast('Товар обновлён'); route();
   }
 }
@@ -2616,9 +2790,9 @@ function requirePerm(k){
   return false;
 }
 const DEMO_USERS=[
- {id:'u_seller',role:'seller',name:'ИП Иванов Иван Иванович',email:'seller@lva.ru',pass:'seller2026',verified:true,inn:'5040180567',createdAt:'2022-02-01',
+ {id:'u_seller',role:'seller',name:'ИП Иванов Иван Иванович',email:'seller@lva.ru',verified:true,inn:'5040180567',createdAt:'2022-02-01',
   sellerProfile:{legal:'ip',entity:'ИП Иванов Иван Иванович',inn:'5040180567',ogrn:'322500000012345',addr:'г. Лыткарино, 4-й микрорайон, 8',phone:'+7 (916) 000-00-01',email:'seller@lva.ru',rs:'40702810000000012345',bik:'044525000',status:'approved',approvedAt:'2026-01-15T00:00:00.000Z'}},
- {id:'u_buyer',role:'buyer',name:'Мария Петрова',email:'buyer@lva.ru',pass:'buyer2026',phone:'+7 (912) 345-67-89',city:'Москва',addr:'ул. Тверская, д. 1, кв. 5',createdAt:'2023-05-14'}
+ {id:'u_buyer',role:'buyer',name:'Мария Петрова',email:'buyer@lva.ru',phone:'+7 (912) 345-67-89',city:'Москва',addr:'ул. Тверская, д. 1, кв. 5',createdAt:'2023-05-14'}
 ];
 let USERS=[];
 function loadUsers(){
@@ -2627,13 +2801,12 @@ function loadUsers(){
   else{ USERS=JSON.parse(JSON.stringify(DEMO_USERS)); saveUsers(); }
 }
 function saveUsers(){ localStorage.setItem(US_KEY,JSON.stringify(USERS)); }
-function curUser(){
-  try{ const s=JSON.parse(localStorage.getItem(SES_KEY)||'null');
-    return s?USERS.find(u=>u.id===s.id)||null:null;
-  }catch(e){ return null; }
+function curUser(){ return SB_PROFILE||null; }
+function logout(){
+  const done=()=>{ toast(T('Вы вышли из аккаунта')); updateHeaderAuth(); location.hash='#/'; };
+  if(sb&&sb.auth) sb.auth.signOut().then(done,done);
+  else { SB_PROFILE=null; done(); }
 }
-function login(uid){ localStorage.setItem(SES_KEY,JSON.stringify({id:uid,at:Date.now()})); updateHeaderAuth(); }
-function logout(){ localStorage.removeItem(SES_KEY); updateHeaderAuth(); toast('Вы вышли из аккаунта'); location.hash='#/'; }
 function requireRole(...roles){
   const u=curUser();
   if(!u){ toast('Войдите в аккаунт, чтобы открыть кабинет'); location.hash=roles.indexOf('seller')>-1?'#/auth?seller':'#/auth'; return null; }
@@ -2726,37 +2899,38 @@ function maybeAutoSubmit(){
   const v=otpCodeValue();
   if(/^\d{6}$/.test(v)) authOtpConfirm();
 }
-function authLoginSubmit(){
+async function authLoginSubmit(){
   const fe=document.getElementById('alEmail'), fp=document.getElementById('alPass');
   if(!fe||!fp) return;
   const em=(fe.value||'').trim().toLowerCase();
   fe.closest('.field').classList.remove('bad');
   fp.closest('.field').classList.remove('bad');
   if(!/\S+@\S+\.\S+/.test(em)){ fe.closest('.field').classList.add('bad'); return; }
-  const u=USERS.find(x=>x.email&&x.email.toLowerCase()===em);
-  if(!u||u.pass!==fp.value){ fp.closest('.field').classList.add('bad'); return; }
-  if(u.blocked){ toast(T('Аккаунт заблокирован администратором')); return; }
-  if(AUTH_CTX==='seller'&&u.role!=='seller'){ toast(T('Этот аккаунт не является продавцом')); return; }
-  if(AUTH_CTX==='admin'&&!isAdminUser(u)){ toast(T('У этого аккаунта нет доступа к панели администратора')); return; }
-  if(u.emailOtpEnabled){
-    const code=sendOtp(em);
-    LOGIN_OTP={ctx:AUTH_CTX,email:em,uid:u.id,code:code,expiresAt:Date.now()+OTP_TTL,resendAt:Date.now()+OTP_RESEND,sending:emailjsReady(),delivered:false};
-    AUTH_VIEW='otp2fa';
-    route();
-    deliverOtpEmail(em,code).then(ok=>{
-      const st=LOGIN_OTP; if(!st||st.code!==code) return;
-      if(!emailjsReady()){ st.sending=false; route(); return; }
-      if(ok){ st.delivered=true; st.sending=false; route(); toast(T('Код отправлен на')+' '+em); }
-      else { LOGIN_OTP=null; AUTH_VIEW='login'; route(); toast(T('Не удалось отправить код на e-mail — проверьте настройки EmailJS')); }
-    });
+  if(!sb||!sb.auth){ toast(T('Supabase недоступен — вход временно невозможен')); return; }
+  const btn=fe.closest('form')?fe.closest('form').querySelector('.authbtn'):null;
+  if(btn){ btn.disabled=true; }
+  let u=null;
+  try{
+    const {data,error}=await sb.auth.signInWithPassword({email:em,password:fp.value||''});
+    if(error) throw error;
+    await sbLoadProfile(data.user);
+    u=SB_PROFILE;
+  }catch(err){
+    if(btn) btn.disabled=false;
+    fp.closest('.field').classList.add('bad');
+    toast(err&&err.message&&err.message.indexOf('Email not confirmed')>-1?T('E-mail не подтверждён — проверьте письмо со ссылкой подтверждения'):(err&&err.message?err.message:T('Неверный e-mail или пароль')));
     return;
   }
+  if(btn) btn.disabled=false;
+  if(u.blocked){ toast(T('Аккаунт заблокирован администратором')); await sb.auth.signOut(); SB_PROFILE=null; return; }
+  if(AUTH_CTX==='seller'&&u.role!=='seller'){ toast(T('Этот аккаунт не является продавцом')); await sb.auth.signOut(); SB_PROFILE=null; return; }
+  if(AUTH_CTX==='admin'&&!isAdminUser(u)){ toast(T('У этого аккаунта нет доступа к панели администратора')); await sb.auth.signOut(); SB_PROFILE=null; return; }
   finishLogin(u);
 }
 function finishLogin(u){
   const ctx=AUTH_CTX;
   LOGIN_OTP=null; AUTH_VIEW='login'; sessionStorage.removeItem('lva_otp');
-  login(u.id);
+  updateHeaderAuth();
   toast(T('С возвращением, ')+u.name.split(' ')[0]+'!');
   const target=(ctx==='admin'&&isAdminUser(u))?'#/admin':roleHome(u);
   if(location.hash===target) route(); else location.hash=target;
@@ -2881,7 +3055,6 @@ function openAdmin(e){ openAdminPanel(e); }
 function roleHome(u){ return !u?'#/':isAdminUser(u)?'#/admin':u.role==='seller'?'#/seller':'#/cab'; }
 function authTitle(){
   if(AUTH_VIEW==='reg') return T('Регистрация');
-  if(AUTH_CTX==='admin'&&!USERS.some(x=>isAdminUser(x))) return T('Создание администратора');
   if(AUTH_CTX==='admin') return T('Вход для администратора');
   if(AUTH_CTX==='seller') return T('Кабинет продавца');
   return T('Вход в личный кабинет');
@@ -2889,7 +3062,7 @@ function authTitle(){
 function renderAuth(){
   if(curUser()&&AUTH_CTX!=='admin'){ location.hash=roleHome(curUser()); return; }
   if(AUTH_VIEW==='otp2fa'&&!LOGIN_OTP) AUTH_VIEW='login';
-  const body=AUTH_CTX==='admin'&&!USERS.some(x=>isAdminUser(x))?authFirstAdminBlock():AUTH_VIEW==='reg'?authRegBlock():AUTH_VIEW==='recover'?authRecoverBlock():AUTH_VIEW==='otp2fa'?authOtp2faBlock():authLoginForm();
+  const body=AUTH_VIEW==='reg'?authRegBlock():AUTH_VIEW==='recover'?authRecoverBlock():AUTH_VIEW==='otp2fa'?authOtp2faBlock():authLoginForm();
   app.innerHTML=`<div class="authcard"><h1>${authTitle()}</h1>${body}</div>`;
   bindAuthNew();
 }
@@ -2908,44 +3081,7 @@ function authLoginForm(){
   ${recoverBlock('auth')}`;
 }
 function authFirstAdminBlock(){
-  return `<form id="firstAdminForm" class="form" novalidate>
-    <p class="authfoot" style="margin:0 0 8px">${T('В системе нет ни одного администратора')}.</p>
-    <p class="authfoot" style="margin:0 0 14px">${T('Создайте первого администратора — он получит полные права')}.</p>
-    <div class="field"><label class="fl" for="faName">${T('Имя')}</label><input id="faName" autocomplete="name"><div class="err">${T('Укажите имя')}</div></div>
-    <div class="field"><label class="fl" for="faEmail">E-mail</label><input id="faEmail" type="email" autocomplete="email"><div class="err">${T('Укажите корректный e-mail')}</div></div>
-    <div class="field"><label class="fl" for="faPass">${T('Пароль')}</label>
-      <div class="pwwrap"><input id="faPass" type="password" autocomplete="new-password"><button type="button" class="pweye" onclick="pwEye(this)" aria-label="${T('Показать пароль')}" tabindex="-1">👁</button></div>
-      <div class="err">${T('Минимум 6 символов')}</div></div>
-    <div class="field"><label class="fl" for="faPass2">${T('Подтвердите новый пароль')}</label><input id="faPass2" type="password" autocomplete="new-password"><div class="err">${T('Пароли не совпадают')}</div></div>
-    <button class="authbtn greenbtn" type="submit">${T('Создать администратора')}</button>
-  </form>`;
-}
-function authRecoverBlock(){
-  return `${recoverBlock('auth')}
-  <p class="authfoot"><a class="link" href="#" onclick="AUTH_VIEW='login';route();return false">← ${T('Войти')}</a></p>`;
-}
-function authRegBlock(){
-  return `
-    <form id="regForm" class="form" novalidate>
-      <div class="field"><label class="fl" for="rName">ФИО или наименование</label><input id="rName" required placeholder="Иванов Иван Иванович"><div class="err">Укажите имя</div></div>
-      <div class="field"><label class="fl" for="rEmail">E-mail (он же логин)</label><input id="rEmail" type="email" required placeholder="you@mail.ru"><div class="err">Укажите корректный e-mail</div></div>
-      <div class="frow">
-        <div class="field"><label class="fl" for="rPass">Пароль (мин. 6 символов)</label><input id="rPass" type="password" required minlength="6"><div class="err">Минимум 6 символов</div></div>
-        <div class="field"><label class="fl" for="rPass2">Повторите пароль</label><input id="rPass2" type="password" required><div class="err">Пароли не совпадают</div></div>
-      </div>
-      <div class="field"><label class="fl" for="rPhone">Телефон (необязательно)</label><input id="rPhone" type="tel" inputmode="tel" placeholder="+7 (___) ___-__-__"></div>
-      <div>
-        <label class="fl">Кто вы?</label>
-        <div class="radio-list">
-          <label class="radio sel"><input type="radio" name="role" value="buyer" checked><span><b>Покупатель</b><small>Покупайте товары, сохраняйте избранное и отслеживайте заказы</small></span></label>
-          <label class="radio"><input type="radio" name="role" value="seller"><span><b>Продавец</b><small>Размещайте товары, управляйте заказами и смотрите аналитику продаж. Статус ИП/ООО подтверждает администратор (верификация)</small></span></label>
-        </div>
-      </div>
-      <label class="check"><input type="checkbox" id="rAgree"><span>Я согласен на обработку персональных данных в соответствии с Федеральным законом № 152-ФЗ и <a href="#/privacy" style="text-decoration:underline">Политикой конфиденциальности</a></span></label>
-      <div class="err" id="regAgreeErr">Необходимо дать согласие на обработку персональных данных</div>
-      <button class="btn btn-primary btn-wide" type="submit">Зарегистрироваться</button>
-    </form>
-    <p class="authfoot">Уже есть аккаунт? <a class="link" href="#" onclick="AUTH_VIEW='login';route();return false">${T('Войти')}</a></p>`;
+  return `<p class="authfoot" style="margin:0 0 8px">${T('Вход для администратора выполняется по учётной записи Supabase. Роли (super_admin, moderator) назначаются в таблице profiles.')}</p>`;
 }
 function pwEye(btn){
   const inp=btn.parentElement.querySelector('input');
@@ -2961,26 +3097,6 @@ function startRecover(e){ if(e) e.preventDefault(); if(!RECOVER.auth) RECOVER.au
 function bindAuthNew(){
   const lf=document.getElementById('authLoginForm');
   if(lf) lf.addEventListener('submit',e=>{ e.preventDefault(); authLoginSubmit(); });
-  const ff=document.getElementById('firstAdminForm');
-  if(ff) ff.addEventListener('submit',e=>{
-    e.preventDefault();
-    const nm=document.getElementById('faName').value.trim(),
-          em=document.getElementById('faEmail').value.trim().toLowerCase(),
-          p1=document.getElementById('faPass').value,
-          p2=document.getElementById('faPass2').value;
-    let ok=true;
-    const mark=(id,g)=>{ document.getElementById(id).closest('.field').classList.toggle('bad',!g); if(!g) ok=false; };
-    mark('faName',!!nm);
-    mark('faEmail',!!em&&em.indexOf('@')>0&&em.indexOf(' ')<0&&em.slice(em.indexOf('@')).indexOf('.')>0);
-    mark('faPass',p1.length>=6);
-    mark('faPass2',!!p2&&p1===p2);
-    if(!ok) return;
-    if(USERS.find(x=>x.email&&x.email.toLowerCase()===em)){ toast(T('Этот e-mail уже зарегистрирован')); return; }
-    const nu={id:'u'+Date.now(),role:'admin',super:true,name:nm,email:em,pass:p1,createdAt:new Date().toISOString().slice(0,10),favs:[],emailOtpEnabled:false};
-    USERS.push(nu); saveUsers();
-    toast(T('Администратор создан'));
-    finishLogin(nu);
-  });
   const first=document.querySelector('.otpcell:not([disabled])');
   if(first) first.focus();
   const rf=document.getElementById('regForm');
@@ -3004,13 +3120,22 @@ function bindAuthNew(){
       document.getElementById('regAgreeErr').style.display=ag.checked?'none':'block';
       if(!ag.checked) ok=false;
       if(!ok) return;
-      if(USERS.find(x=>x.email.toLowerCase()===em)){ toast('Этот e-mail уже зарегистрирован'); return; }
-      const u={id:'u'+Date.now(),role,name,email:em,pass:pw,createdAt:new Date().toISOString().slice(0,10),favs:[],emailOtpEnabled:false};
-      if(ph) u.phone=ph;
-      if(role==='seller'){ u.verified=false; u.sellerProfile={legal:'ooo',entity:name,inn:'',ogrn:'',addr:'',phone:ph||'',email:em,rs:'',bik:'',status:'draft'}; }
-      USERS.push(u); saveUsers(); login(u.id);
-      toast('Добро пожаловать, '+name.split(' ')[0]+'!');
-      location.hash=role==='seller'?'#/seller':'#/cab';
+      if(!sb||!sb.auth){ toast(T('Supabase недоступен — регистрация временно невозможна')); return; }
+      sbSignUp(em,pw,name,role).then(data=>{
+        if(!data||!data.session){
+          toast(T('Проверьте e-mail: подтвердите регистрацию по ссылке из письма, затем войдите'));
+          AUTH_VIEW='login'; route(); return;
+        }
+        const u=SB_PROFILE;
+        if(u){
+          try{ const bi={name:name,phone:ph||''}; localStorage.setItem('lva_buyer_'+u.id,JSON.stringify(bi)); u.buyerInfo=bi; if(bi.name)u.name=name; if(ph)u.phone=ph; }catch(err){}
+        }
+        toast('Добро пожаловать, '+name.split(' ')[0]+'!');
+        location.hash=role==='seller'?'#/seller':'#/cab';
+      }).catch(err=>{
+        const msg=err&&err.message?err.message:'';
+        toast(msg.indexOf('already registered')>-1?T('Этот e-mail уже зарегистрирован'):(msg||T('Ошибка регистрации')));
+      });
     });
   }
 }
@@ -3062,7 +3187,14 @@ function renderCab(){
     if(!nm){ document.getElementById('pName').closest('.field').classList.add('bad'); ok=false; }
     if(ph&&!validPhone(ph)){ document.getElementById('pPhone').closest('.field').classList.add('bad'); ok=false; }
     if(!ok) return;
-    u.name=nm; u.phone=ph; u.city=ct; u.addr=ad; saveUsers();
+    u.name=nm; u.phone=ph; u.city=ct; u.addr=ad;
+    try{
+      if(SB_PROFILE&&SB_PROFILE.id===u.id){
+        const bi={name:nm,phone:ph,city:ct,addr:ad};
+        localStorage.setItem('lva_buyer_'+u.id,JSON.stringify(bi));
+        SB_PROFILE.buyerInfo=bi;
+      } else { saveUsers(); }
+    }catch(err){ saveUsers(); }
     toast('Профиль сохранён'); route();
   });
 }
@@ -3071,7 +3203,7 @@ function renderCab(){
 function spForm(p,isNew){
   const imgs=rawImgsOf(p).slice();
   FORM_IMGS[p.id]=imgs;
-  return `<details class="pf" ${isNew?'open':''}><summary>${isNew?'Новый товар':esc(p.name)+' — '+fmt(p.price)}${p.approved===false?' <span style="color:var(--danger)">(на модерации)</span>':''}</summary>
+  return `<details class="pf" ${isNew?'open':''}><summary>${isNew?'Новый товар':esc(prodName(p))+' — '+fmt(p.price)}${p.approved===false?' <span style="color:var(--danger)">(на модерации)</span>':''}${!isNew&&p.cat?` <span style="color:var(--muted);font-size:12.5px">· ${T('Комиссия площадки')} ${tariffOf(p.cat).sell}%</span>`:''}</summary>
     <div class="frow" style="margin-top:12px">
       <div><label class="fl">Название</label><input class="sp-name" value="${esc(p.name)}"></div>
       <div><label class="fl">Категория и подкатегория</label><select class="sp-cat">${catSelectOptions(p.cat,p.sub)}</select></div>
@@ -3084,6 +3216,15 @@ function spForm(p,isNew){
       <div class="imgsbox sp-imgsbox" data-pid="${p.id}"></div>
       <div style="color:var(--muted);font-size:12.5px;margin-top:4px">Поддерживаются прямые ссылки на фото и публичные ссылки Яндекс Диска (disk.yandex.ru / yadi.sk)</div>
       <label class="btn btn-ghost btn-sm uplbtn" style="margin-top:6px">📷 Загрузить с компьютера<input type="file" accept="image/*" multiple class="sp-imgfiles" onchange="addFilesImgs(this,'${p.id}')" style="display:none"></label></div>
+    <div class="frow">
+      <div><label class="fl">${T('Артикул (SKU)')}</label><input class="sp-article" value="${esc(p.article||'')}"></div>
+      <div><label class="fl">${T('Штрихкод')}</label><input class="sp-barcode" value="${esc(p.barcode||'')}"></div>
+    </div>
+    <div class="frow">
+      <div><label class="fl">${T('Габариты упаковки: Д × Ш × В, см')}</label><div style="display:flex;gap:6px"><input class="sp-lencm" type="text" inputmode="decimal" placeholder="Д" style="width:70px" value="${p.length_cm??''}"><input class="sp-widcm" type="text" inputmode="decimal" placeholder="Ш" style="width:70px" value="${p.width_cm??''}"><input class="sp-hgtcm" type="text" inputmode="decimal" placeholder="В" style="width:70px" value="${p.height_cm??''}"></div></div>
+      <div><label class="fl">${T('Вес в упаковке, г')}</label><input class="sp-wgtg" type="text" inputmode="decimal" value="${p.weight_g??''}"></div>
+    </div>
+    <div><label class="fl">${T('Код ТН ВЭД ЕАЭС (10 цифр)')}</label><input class="sp-tnved" inputmode="numeric" maxlength="10" value="${esc(p.tn_ved||'')}"><div class="err">${T('Код ТН ВЭД — 10 цифр')}</div></div>
     <div class="frow">
       <div class="field"><label class="fl">Остаток FBS (ваш склад), шт.</label><input class="sp-stock" type="text" inputmode="numeric" value="${p.stock!==undefined?p.stock:''}"><div class="err">Остаток — целое число не меньше 0</div></div>
       <div class="field"><label class="fl">Возвраты RTS — новых, шт.</label><input class="sp-rts" type="text" inputmode="numeric" placeholder="0" value=""><div class="err">Введите целое число больше 0</div></div>
@@ -3275,8 +3416,11 @@ function spRead(root,pid){
   const stockRaw=g('stock')===''?'':(g('stock')||'').replace(/[^\d]/g,'');
   const stock=stockRaw===''?undefined:parseInt(stockRaw,10);
   const rtsNew=parseInt((g('rts')||'').replace(/[^\d]/g,''),10)||0;
+  const numF=cl=>{ const v=g(cl); if(v==='') return undefined; const t=v.replace(',','.'); return isFinite(+t)?+t:undefined; };
   return {name:g('name')||'Без названия',cat:cv.cat,sub:cv.sub,price,old,
-    imgs:(FORM_IMGS[pid]||[]).slice().map(normalizeImageUrl),stock,rtsNew,desc:g('desc'),usage:g('usage')};
+    imgs:(FORM_IMGS[pid]||[]).slice().map(normalizeImageUrl),stock,rtsNew,desc:g('desc'),usage:g('usage'),
+    article:g('article'), barcode:g('barcode'), tn_ved:g('tnved'),
+    length_cm:numF('lencm'), width_cm:numF('widcm'), height_cm:numF('hgtcm'), weight_g:numF('wgtg')};
 }
 function markPriceField(root,cls){
   const el=root.querySelector('.sp-'+cls);
@@ -3292,33 +3436,41 @@ function spSave(id,isNew){
   if(!vv.variants.length&&o.old!==null&&o.old<=o.price){ markPriceField(root,'old'); toast('Старая цена должна быть больше текущей'); return; }
   if(!vv.variants.length&&o.stock!==undefined&&(o.stock<0||!Number.isInteger(o.stock))){ markPriceField(root,'stock'); toast('Остаток FBS — целое число не меньше 0'); return; }
   if(!vv.variants.length&&o.rtsNew<0){ markPriceField(root,'rts'); toast('Возвраты RTS — целое число не меньше 0'); return; }
+  if(o.tn_ved&&!/^\d{10}$/.test(o.tn_ved)){ const el=root.querySelector('.sp-tnved'); if(el&&el.closest('.field')) el.closest('.field').classList.add('bad'); toast('Код ТН ВЭД — 10 цифр'); return; }
   if(isNew&&!profileApproved(me)){ toast('Добавление товаров доступно после одобрения профиля юрлица'); return; }
   if(o.imgs.length){ o.img=o.imgs[0]; if(o.imgs.length<2) delete o.imgs; } else { delete o.img; delete o.imgs; }
   const rtsNew=o.rtsNew; delete o.rtsNew;
   if(o.old===null) delete o.old;
   if(o.stock===undefined) delete o.stock;
   if(o.sub===null) delete o.sub;
+  if(!o.article) delete o.article;
+  if(!o.barcode) delete o.barcode;
+  if(!o.tn_ved) delete o.tn_ved;
+  ['length_cm','width_cm','height_cm','weight_g'].forEach(k=>{ if(o[k]===undefined) delete o[k]; });
   if(vv.variants.length){ o.vg=vv.vg; o.variants=vv.variants; applyVarRts(o); o.price=Math.min.apply(null,o.variants.map(v=>v.price)); } else { o.vg=''; o.variants=[]; }
   if(isNew){
     if(PROD_OV[id]||CUSTOMS.find(c=>c.id===id)){ toast('Такой товар уже есть'); return; }
     applyVarPrice(o); CUSTOMS.push(Object.assign({id,sellerId:me.id,sellerName:me.name,approved:true,e:'🛍️',grad:['#f2f2ef','#e0e0da'],colors:[],sizes:[]},o));
     saveProds(); loadContent();
     if(rtsNew>0&&!hasVariants(o)) pushRts(id,rtsNew);
+    sbSaveProduct(CUSTOMS[CUSTOMS.length-1],'pending');
     toast('Товар опубликован в каталоге'); route();
   } else {
     const c=CUSTOMS.find(x=>x.id===id);
     if(!c){ toast('Товар не найден'); return; }
     applyVarPrice(o); Object.assign(c,o); saveProds(); loadContent();
     if(rtsNew>0&&!hasVariants(c)) pushRts(id,rtsNew);
+    sbSaveProduct(c,'pending');
     toast('Товар обновлён'); route();
   }
 }
 function spDelete(id){
+  sbDeleteProduct(id);
   CUSTOMS=CUSTOMS.filter(c=>c.id!==id); saveProds(); loadContent(); toast('Товар удалён'); route();
 }
 function advOrder(oid,to){
   const os=ordersAll(); const o=os.find(x=>x.id===oid); if(!o) return;
-  o.status=to; saveOrders(os); toast('Статус заказа '+o.id+': '+ST[to]); route();
+  o.status=to; saveOrders(os); sbOrderStatus(oid,to); toast('Статус заказа '+o.id+': '+ST[to]); route();
 }
 function renderSeller(){
   const u=requireRole('seller'); if(!u) return;
@@ -3336,12 +3488,18 @@ function renderSeller(){
     body=os.length?os.map(o=>{
       const mine=o.items.filter(i=>i.sellerId===u.id);
       const sum=mine.reduce((s,i)=>s+i.price*i.qty,0);
+      const fees=mine.map(itemFee);
+      const canceled=o.status==='canceled';
+      const done=o.status==='delivered';
+      const feeSum=Math.round((canceled?fees.reduce((s,f)=>s+f.refundFee,0):fees.reduce((s,f)=>s+f.fee,0))*100)/100;
+      const payout=canceled?0:Math.round((sum-feeSum)*100)/100;
       const act={new:['Подтвердить оплату','paid'],paid:['Передать в доставку','transit'],transit:['Выполнен','delivered']}[o.status];
       return `<div class="order">
         <div class="oh"><b>Заказ ${o.id}</b>${pill(o.status)}<span style="color:var(--muted);font-size:13px">${new Date(o.date).toLocaleDateString('ru-RU')}</span></div>
         <div class="oi">Покупатель: ${esc(o.name)}, ${esc(o.phone)}<br>Доставка: ${esc(o.ship)} · ${esc(o.city)}, ${esc(o.addr)}</div>
-        <div class="oi"><b>Ваши товары:</b><br>${mine.map(i=>esc(i.name)+' × '+i.qty+' — '+fmt(i.price*i.qty)).join('<br>')}</div>
-        <div class="ot"><span>К выплате вам</span><span>${fmt(sum)}</span></div>
+        <div class="oi"><b>Ваши товары:</b><br>${mine.map((i,ix)=>{const f=fees[ix];return esc(i.name)+' × '+i.qty+' — '+fmt(i.price*i.qty)+' · '+T('Комиссия площадки')+' '+(canceled?f.refundPct:f.sellPct)+'% — '+fmt(canceled?f.refundFee:f.fee);}).join('<br>')}</div>
+        <div class="ot"><span>К выплате вам</span><span>${fmt(payout)}</span></div>
+        <div class="ot" style="font-weight:400;font-size:13px;color:var(--muted)"><span>${canceled?T('Комиссия при возврате'):(done?T('Комиссия площадки'):T('Комиссия площадки (прогноз)'))}</span><span>${fmt(feeSum)}${canceled?'':' · '+T('К выплате за вычетом комиссии')+': '+fmt(payout)}</span></div>
         ${act?`<div style="margin-top:10px"><button class="btn btn-dark btn-sm" onclick="advOrder('${o.id}','${act[1]}')">${act[0]}</button></div>`:''}
       </div>`;}).join('')
     :'<div class="okbox" style="background:var(--bg2);border-color:var(--line)"><p>Заказов на ваши товары пока нет.</p></div>';
@@ -3349,10 +3507,13 @@ function renderSeller(){
     const os=sellerOrders(u.id);
     const done=os.filter(o=>o.status==='delivered');
     const rev=done.reduce((s,o)=>s+o.items.filter(i=>i.sellerId===u.id).reduce((x,i)=>x+i.price*i.qty,0),0);
+    const feeDone=Math.round(done.reduce((s,o)=>s+o.items.filter(i=>i.sellerId===u.id).reduce((x,i)=>x+itemFee(i).fee,0),0)*100)/100;
     const sold=done.reduce((s,o)=>s+o.items.filter(i=>i.sellerId===u.id).reduce((x,i)=>x+i.qty,0),0);
     const mine=P.filter(p=>p.sellerId===u.id).length;
     body=`<div class="statchips">
       <div class="statchip"><b>${fmt(rev)}</b><span>Выручка (выполненные заказы)</span></div>
+      <div class="statchip"><b>${fmt(rev-feeDone)}</b><span>${T('К выплате за вычетом комиссии')}</span></div>
+      <div class="statchip"><b>${fmt(feeDone)}</b><span>${T('Комиссия площадки')}</span></div>
       <div class="statchip"><b>${sold}</b><span>Продано товаров, шт.</span></div>
       <div class="statchip"><b>${os.length}</b><span>Заказов всего</span></div>
       <div class="statchip"><b>${mine}</b><span>Товаров в каталоге</span></div>
@@ -3361,7 +3522,7 @@ function renderSeller(){
   } else {
     const mine=P.filter(p=>p.sellerId===u.id);
     const lockMsg=approved?'':`<div class="lockbox">🔒 Добавление новых товаров заблокировано: профиль юрлица ещё не одобрен администратором. Заполните реквизиты во вкладке «Профиль» — после одобрения кнопка откроется.</div>`;
-    body=lockMsg+mine.map(p=>spForm(p,false)).join('')+(mine.length?'':'<p style="color:var(--muted);font-size:14px">У вас пока нет товаров. Добавьте первый — он сразу появится в общем каталоге.</p>')
+    body=lockMsg+excelBlockHTML()+mine.map(p=>spForm(p,false)).join('')+(mine.length?'':'<p style="color:var(--muted);font-size:14px">У вас пока нет товаров. Добавьте первый — он сразу появится в общем каталоге.</p>')
       +(approved?`<details class="pf"><summary class="link">＋ Добавить товар</summary><div style="margin-top:12px">${spForm({id:'s'+Date.now(),name:'',cat:'krasota',sub:'kosmetika',price:'',old:null,img:'',stock:10,desc:'',usage:''},true)}</div></details>`:'');
   }
   const statusHtml=approved?' · <span style="color:var(--accent)">✓ Профиль юрлица одобрен</span>':profilePending(u)?' · <span style="color:var(--warn)">⏳ Профиль на проверке</span>':' · <span style="color:var(--danger)">профиль юрлица не одобрен</span>';
@@ -3482,7 +3643,7 @@ function sellerLabel(sid){
 }
 function setOrderStatus(oid,st){
   const os=ordersAll(); const o=os.find(x=>x.id===oid); if(!o) return;
-  o.status=st; saveOrders(os); toast('Заказ '+o.id+': статус «'+ST[st]+'»'); route();
+  o.status=st; saveOrders(os); sbOrderStatus(oid,st); toast('Заказ '+o.id+': статус «'+ST[st]+'»'); route();
 }
 function createManager(){
   const u=curUser(); if(!hasPerm(u,'staff')){ toast('Нет права на управление персоналом'); return; }
@@ -3514,7 +3675,7 @@ function toggleBlock(uid){
 }
 function toggleVerify(uid){
   const u=USERS.find(x=>x.id===uid); if(!u||u.role!=='seller') return;
-  u.verified=!u.verified; saveUsers(); toast(u.verified?'Статус ИП/ООО подтверждён':'Верификация снята'); route();
+  u.verified=!u.verified; saveUsers(); sbProfileUpdate(uid,{is_verified:u.verified}); toast(u.verified?'Статус ИП/ООО подтверждён':'Верификация снята'); route();
 }
 function deleteUser(uid){
   const me=curUser();
@@ -3532,11 +3693,13 @@ function armDelUser(btn){
   setTimeout(()=>{ btn.dataset.arm=''; btn.textContent='Удалить'; },3000);
 }
 function modApprove(id){
-  const c=CUSTOMS.find(x=>x.id===id); if(!c) return;
-  c.approved=true; PROD_OV[id]=Object.assign(PROD_OV[id]||{},{approved:true});
-  saveProds(); loadContent(); toast('Товар одобрен'); route();
+  const c=CUSTOMS.find(x=>x.id===id)||getP(id); if(!c) return;
+  c.approved=true; c.hidden=false; c.sbStatus='approved';
+  PROD_OV[id]=Object.assign(PROD_OV[id]||{},{approved:true,hidden:false});
+  saveProds(); sbProductStatus(id,'approved'); loadContent(); toast('Товар одобрен'); route();
 }
 function modDelete(id){
+  sbDeleteProduct(id);
   CUSTOMS=CUSTOMS.filter(c=>c.id!==id); delete PROD_OV[id];
   saveProds(); loadContent(); toast('Товар удалён с площадки'); route();
 }
@@ -3545,6 +3708,7 @@ function modHide(id){
   const v=!p.hidden;
   if(CUSTOMS.find(c=>c.id===id)){ const c=CUSTOMS.find(c=>c.id===id); c.hidden=v; saveProds(); }
   else { PROD_OV[id]=Object.assign(PROD_OV[id]||{},{hidden:v}); }
+  if(p.sbRow){ p.sbStatus=v?'rejected':'approved'; p.approved=!v; sbProductStatus(id,p.sbStatus); }
   loadContent(); toast(v?'Товар скрыт':'Товар возвращён в каталог'); route();
 }
 function fbsQty(p){
@@ -3573,8 +3737,8 @@ function modSaveAndClose(){
 function renderAdmin(){
   const u=requireRole('admin'); if(!u) return;
   const tab=(location.hash.split('?')[1]||'stats');
-  const PERMS={users:'staff',orders:'orders',moderation:'goods',texts:'site',cats:'site',profiles:'profiles',staff:'staff',contacts:'site'};
-  const TABS=[['stats','📊 Обзор',null],['profiles','🛡 Заявки продавцов','profiles'],['users','👥 Пользователи','staff'],['orders','🧾 Заказы и склад FBS/RTS','orders'],['moderation','🛡 Модерация товаров','goods'],['texts','✏️ Тексты и правки','site'],['contacts','📞 Контакты','site'],['cats','🗂 Управление категориями','site'],['staff','⚙ Администраторы и модераторы','staff'],['security','🔒 Настройки безопасности',null]];
+  const PERMS={users:'staff',orders:'orders',moderation:'goods',texts:'site',cats:'site',profiles:'profiles',staff:'staff',contacts:'site',tariffs:'site'};
+  const TABS=[['stats','📊 Обзор',null],['profiles','🛡 Заявки продавцов','profiles'],['users','👥 Пользователи','staff'],['orders','🧾 Заказы и склад FBS/RTS','orders'],['moderation','🛡 Модерация товаров','goods'],['texts','✏️ Тексты и правки','site'],['contacts','📞 Контакты','site'],['cats','🗂 Управление категориями','site'],['tariffs','💰 Тарифы и комиссии','site'],['staff','⚙ Администраторы и модераторы','staff'],['security','🔒 Настройки безопасности',null]];
   const t=k=>{ const d=TABS.find(x=>x[0]===k); if(!d) return ''; if(d[2]&&!hasPerm(u,d[2])) return ''; return `<button class="tab ${tab===k?'on':''}" onclick="location.hash='#/admin?${k}'">${d[1]}</button>`; };
   let body='';
   if(PERMS[tab]&&!hasPerm(u,PERMS[tab])){
@@ -3617,6 +3781,7 @@ function renderAdmin(){
     }).join('')}</table></div>`;
   } else if(tab==='moderation'){
     body=`<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px"><h3 style="margin:0">Товары платформы (${P.length})</h3><button class="btn btn-primary btn-sm" onclick="openPmod(null)">＋ Добавить товар</button></div>
+    ${excelBlockHTML()}
     <div style="overflow-x:auto"><table class="adm-table"><tr><th>Товар</th><th>Продавец</th><th>Цена</th><th>Остаток</th><th>Статус</th><th>Действия</th></tr>
     ${P.map(p=>`<tr><td>${p.img?`<img src="${esc(normalizeImageUrl(p.img))}" style="width:34px;height:34px;object-fit:cover;border-radius:8px;vertical-align:middle;margin-right:6px">`:''}<b>${esc(p.name)}</b><br><span style="color:var(--muted)">${esc(catLabel(p))}</span></td><td>${esc(sellerLabel(p.sellerId))}</td><td>${fmt(p.price)}</td><td style="white-space:nowrap">FBS: ${fbsQty(p)===null?'—':fbsQty(p)} | RTS: ${rtsAvailable(p)||0}</td>
       <td>${p.hidden?'<span style="color:var(--danger)">Скрыт</span>':p.approved===false?'<span style="color:var(--warn)">На модерации</span>':'Активен'}</td>
@@ -3670,6 +3835,26 @@ function renderAdmin(){
       <div class="subform" id="subForm_${ck}"><input id="subName_${ck}" placeholder="Название подкатегории" onkeydown="if(event.key==='Enter'){event.preventDefault();saveSub('${ck}')}"><button class="btn btn-primary btn-sm" onclick="saveSub('${ck}')">Сохранить</button></div>
       <div class="subrows">${Object.entries(c.subs||{}).map(([sk,sn])=>`<div class="subrow"><a class="sublink" href="#/catalog?sub=${sk}">${esc(sn)}</a><span class="cnt">${cnt(ck,sk)} тов.</span><button class="btn btn-ghost btn-sm" onclick="renameSub('${ck}','${sk}')" title="Переименовать">✏️</button><button class="btn btn-ghost btn-sm" style="color:var(--danger);border-color:var(--danger)" onclick="delSub('${ck}','${sk}')">− Удалить</button></div>`).join('')||'<p style="color:var(--muted);font-size:13px;margin:2px 0 0">Подкатегорий пока нет — добавьте через «＋ Подкатегория».</p>'}</div>
     </div>`).join('')}</div>`;
+  } else if(tab==='tariffs'){
+    const t0=loadTariffs();
+    const defRow=`<tr><td><b>${T('По умолчанию')}</b><br><span style="color:var(--muted);font-size:12.5px">${T('применяется, если для категории не задана своя ставка')}</span></td><td><input class="tar-sell-def" type="text" inputmode="decimal" value="${t0.seller.sell}" style="width:100px"></td><td><input class="tar-ref-def" type="text" inputmode="decimal" value="${t0.seller.refund}" style="width:100px"></td></tr>`;
+    const catRows=Object.entries(CATS).map(([ck,c])=>{const r=t0.seller.cats[ck]||{};return `<tr><td>${esc(c.e||'🛍️')} ${esc(c.n)}</td><td><input class="tar-sell" data-cat="${ck}" type="text" inputmode="decimal" placeholder="${t0.seller.sell}" value="${r.sell!=null?r.sell:''}" style="width:100px"></td><td><input class="tar-ref" data-cat="${ck}" type="text" inputmode="decimal" placeholder="${t0.seller.refund}" value="${r.refund!=null?r.refund:''}" style="width:100px"></td></tr>`;}).join('');
+    body=`
+    <div class="adm-note">${T('Комиссия площадки')} — ${T('применяется, если для категории не задана своя ставка')}. ${T('Комиссия с продажи, %')} — ${T('с выкупленного заказа')}; ${T('Комиссия при возврате, %')} — ${T('при отмене заказа')}.</div>
+    <h3>${T('Тарифы для продавца')}</h3>
+    <div style="overflow-x:auto"><table class="adm-table"><tr><th>${T('Категория')}</th><th>${T('Комиссия с продажи, %')}</th><th>${T('Комиссия при возврате, %')}</th></tr>${defRow}${catRows}</table></div>
+    <div class="field" style="max-width:520px;margin-top:10px"><label class="fl">${T('Новая категория для тарифа')}</label><div style="display:flex;gap:8px;flex-wrap:wrap"><input id="tarNewCat" placeholder="${T('Название категории')}" onkeydown="if(event.key==='Enter'){event.preventDefault();addTariffCat()}"><button class="btn btn-primary btn-sm" onclick="addTariffCat()">＋ ${T('Добавить')}</button></div></div>
+    <h3 style="margin-top:24px">${T('Тарифы для покупателя')}</h3>
+    <div class="frow">
+      <div class="field"><label class="fl">${T('Доставка при покупке, ₽')}</label><input id="tarDeliv" type="text" inputmode="decimal" value="${t0.buyer.delivery}"><div class="err">${T('Число не меньше 0')}</div></div>
+      <div class="field"><label class="fl">${T('Обратная доставка при отказе (ПВЗ), ₽')}</label><input id="tarRetB" type="text" inputmode="decimal" value="${t0.buyer.returnBefore}"><div class="err">${T('Число не меньше 0')}</div></div>
+    </div>
+    <div class="frow">
+      <div class="field"><label class="fl">${T('Удержание при возврате после получения, %')}</label><input id="tarRetA" type="text" inputmode="decimal" value="${t0.buyer.returnAfter}"><div class="err">${T('Число от 0 до 100')}</div></div>
+      <div class="field"><label class="fl">${T('Срок возврата после получения, дней')}</label><input id="tarRetD" type="text" inputmode="numeric" value="${t0.buyer.returnDays}"><div class="err">${T('Целое число больше 0')}</div></div>
+    </div>
+    <div class="adm-note">${T('При дистанционной торговле вы вправе отказаться от товара в течение 7 дней после получения (ст. 26.1 Закона РФ «О защите прав потребителей»)')}</div>
+    <button class="btn btn-primary" style="margin-top:6px" onclick="saveTariffForm()">${T('Сохранить тарифы')}</button>`;
   } else if(tab==='security'){
     body=`<h3>${T('Безопасность')}</h3>
     ${otpToggleHTML()}
@@ -3727,14 +3912,7 @@ function renderAdmin(){
   }
   app.innerHTML=`<div class="wrap pagehead"><div class="bcrumbs"><a href="#/">Главная</a> / Панель администратора</div><h1>Панель администратора</h1><div style="color:var(--muted);font-size:14px">${esc(u.name)} · ${esc(u.email)}</div></div>
   <div class="wrap doc adminshell" style="max-width:1000px">
-    <div class="tabs">${t('stats')}${t('profiles')}${t('users')}${t('orders')}${t('moderation')}${t('texts')}${t('contacts')}${t('cats')}${t('staff')}${t('security')}</div>
-    <div class="supacard">
-      <div style="flex:1;min-width:220px">
-        <b style="display:block">☁️ Supabase</b>
-        <span style="font-size:13px;color:var(--muted)">lva_store · автосинхронизация при изменениях включена</span>
-      </div>
-      <button id="supaPushBtn" class="btn supabtn" onclick="pushAllToCloud()">Загрузить все данные в облако (Supabase)</button>
-    </div>
+    <div class="tabs">${t('stats')}${t('profiles')}${t('users')}${t('orders')}${t('moderation')}${t('texts')}${t('contacts')}${t('cats')}${t('tariffs')}${t('staff')}${t('security')}</div>
     ${body}
   </div>`;
 }
@@ -3922,123 +4100,445 @@ try{
 initTheme();
 
 /* =====================================================
-   SUPABASE — СИНХРОНИЗАЦИЯ ДАННЫХ (таблица lva_store)
-   Колонки: key (PK, text), value (jsonb), updated_at (timestamptz)
-   Синхронизируются: товары (lva_prods), категории (lva_cats),
-   пользователи/продавцы/права (lva_users), заказы (lva_orders),
-   тексты правок (lva_edits), контакты TG/MAX (lva_contacts).
-   Сессия (lva_session), корзина, язык и тема — локальные, не синхронизируются.
+   SUPABASE — AUTH + RLS (Row Level Security)
+   Таблицы: profiles, products, orders (только через RPC
+   create_secure_order), platform_settings.
+   Вход — только через Supabase Auth (anon key, без паролей
+   в localStorage). Сессия, корзина, язык и тема — локальные.
    ===================================================== */
-const SYNC_KEYS=['lva_cats','lva_edits','lva_users','lva_prods','lva_orders','lva_contacts'];
-const SYNC_META_KEY='lva_sync_meta';
-let SUPA_MUTING=false;
-const SUPA_QUEUE=new Set();
-let SUPA_TIMER=null;
-
-/* Перехват любых сохранений в localStorage: изменение синхронизируемого
-   ключа мгновенно ставит его в очередь на выгрузку в облако */
-(function(){
-  try{
-    const orig=Storage.prototype.setItem;
-    Storage.prototype.setItem=function(k,v){
-      orig.call(this,k,v);
-      try{ if(!SUPA_MUTING&&supabaseClient&&SYNC_KEYS.indexOf(k)>-1) queueSync(k); }catch(e){}
-    };
-  }catch(e){}
-})();
-
-function syncMeta(){ try{ return JSON.parse(localStorage.getItem(SYNC_META_KEY)||'{}'); }catch(e){ return {}; } }
-function setSyncMeta(m){ try{ localStorage.setItem(SYNC_META_KEY,JSON.stringify(m)); }catch(e){} }
-function readStoreValue(key){
-  try{ return JSON.parse(localStorage.getItem(key)); }
-  catch(e){ return localStorage.getItem(key); }
+/* Глобали sb/SB_UIDMAP_KEY/SB_PROFILE/SB_ONLINE/SB_PRODUCTS/SB_LEGAL/SB_LEGAL_REV
+   объявлены в начале скрипта (после supabaseClient) — см. SUPABASE-состояние */
+function sbUidMap(){ try{ return JSON.parse(localStorage.getItem(SB_UIDMAP_KEY)||'{}'); }catch(e){ return {}; } }
+function sbSetUidMap(m){ try{ localStorage.setItem(SB_UIDMAP_KEY,JSON.stringify(m)); }catch(e){} }
+function sbUidFor(localId){
+  const m=sbUidMap();
+  if(!m[localId]){
+    let u=null;
+    try{ u=(typeof crypto!=='undefined'&&crypto.randomUUID)?crypto.randomUUID():('x'+Date.now()+'-'+Math.random().toString(16).slice(2)); }
+    catch(e){ u='x'+Date.now(); }
+    m[localId]=u; sbSetUidMap(m);
+  }
+  return m[localId];
 }
-function queueSync(key){
-  if(!supabaseClient) return;
-  SUPA_QUEUE.add(key);
-  const m=syncMeta(); m[key]=Date.now(); setSyncMeta(m);
-  if(SUPA_TIMER) clearTimeout(SUPA_TIMER);
-  SUPA_TIMER=setTimeout(flushSync,1200);
+function sbLocalRole(role){ return role==='super_admin'?'admin':(role||'buyer'); }
+function mapSbProfile(row,userEmail){
+  const em=userEmail||row.email||'';
+  const u={
+    id:row.id, email:em,
+    name:row.full_name||em.split('@')[0]||'Пользователь',
+    role:sbLocalRole(row.role),
+    verified:!!row.is_verified,
+    sbRole:row.role||'buyer',
+    createdAt:row.created_at||new Date().toISOString().slice(0,10),
+    favs:[], emailOtpEnabled:false
+  };
+  if(row.role==='super_admin') u.super=true;
+  if(row.role==='moderator') u.permissions=['profiles','goods','orders'];
+  if(row.role==='seller'||row.company_name||row.inn){
+    u.sellerProfile={ legal:SB_LEGAL[row.legal_type]||'ooo', entity:row.company_name||'',
+      inn:row.inn||'', ogrn:row.ogrn||'', addr:'', phone:'', email:em, rs:'', bik:'',
+      status:row.is_verified?'approved':'pending' };
+  }
+  try{ u.buyerInfo=JSON.parse(localStorage.getItem('lva_buyer_'+row.id)||'null')||null; }catch(e){ u.buyerInfo=null; }
+  if(u.buyerInfo){
+    if(u.buyerInfo.name) u.name=u.buyerInfo.name;
+    if(u.buyerInfo.phone) u.phone=u.buyerInfo.phone;
+    if(u.buyerInfo.city) u.city=u.buyerInfo.city;
+    if(u.buyerInfo.addr) u.addr=u.buyerInfo.addr;
+  }
+  return u;
 }
-async function flushSync(){
-  if(!supabaseClient||!SUPA_QUEUE.size) return;
-  const batch=[...SUPA_QUEUE].map(key=>({ key, value:readStoreValue(key), updated_at:new Date().toISOString() }));
-  SUPA_QUEUE.clear();
+async function sbLoadProfile(user){
+  if(!sb||!user) return;
+  let row=null;
   try{
-    const {error}=await supabaseClient.from('lva_store').upsert(batch,{onConflict:'key'});
-    if(error) throw error;
-    toast('\u2601\uFE0F '+T('Синхронизировано с облаком'));
-  }catch(e){
-    console.warn('Supabase upsert:',e);
-    batch.forEach(b=>SUPA_QUEUE.add(b.key));
-    if(SUPA_TIMER) clearTimeout(SUPA_TIMER);
-    SUPA_TIMER=setTimeout(flushSync,8000); // повтор позже
+    const r=await sb.from('profiles').select('*').eq('id',user.id).maybeSingle();
+    if(r.error) console.warn('profiles select:',r.error.message);
+    row=r.data||null;
+    if(!row){
+      try{
+        const ins=await sb.from('profiles').upsert({id:user.id,email:user.email||'',full_name:(user.email||'').split('@')[0]||'Пользователь',role:'buyer',is_verified:false}).select().maybeSingle();
+        if(ins.error) console.warn('profiles upsert:',ins.error.message);
+        row=ins.data||null;
+      }catch(e){ console.warn('profiles upsert:',e); }
+    }
+  }catch(e){ console.warn('profiles:',e); }
+  SB_PROFILE=mapSbProfile(row||{id:user.id,role:'buyer',is_verified:false},user.email);
+  SB_ONLINE=true;
+  updateHeaderAuth();
+}
+async function cloudProfiles(){
+  if(!sb) return;
+  let rows=null;
+  try{ const r=await sb.from('profiles').select('*'); if(r.error) throw r.error; rows=r.data||[]; }
+  catch(e){ console.warn('profiles select:',e); return; }
+  const byId={}; USERS.forEach(u=>{ byId[u.id]=u; });
+  (rows||[]).forEach(r=>{
+    if(!r||!r.id) return;
+    let u=byId[r.id];
+    if(!u){ u={ id:r.id, createdAt:r.created_at||new Date().toISOString().slice(0,10), favs:[], emailOtpEnabled:false, blocked:false }; USERS.push(u); byId[r.id]=u; }
+    u.email=r.email||u.email||'';
+    u.name=r.full_name||u.name||u.email;
+    u.role=sbLocalRole(r.role);
+    if(r.role==='super_admin') u.super=true;
+    if(r.role==='moderator') u.permissions=['profiles','goods','orders'];
+    u.verified=!!r.is_verified;
+    if(u.role==='seller'||r.company_name||r.inn){
+      u.sellerProfile=Object.assign({},u.sellerProfile||{},{ legal:SB_LEGAL[r.legal_type]||'ooo', entity:r.company_name||'', inn:r.inn||'', ogrn:r.ogrn||'', status:r.is_verified?'approved':'pending' });
+    }
+  });
+  saveUsers();
+}
+function mapProductRow(r){
+  const t=r.title||{}; const d=r.dimensions_cm||{};
+  const p={
+    id:r.id, name:t.ru||t.vi||t.en||t.zh||'Товар',
+    nameVi:t.vi||'', nameEn:t.en||'', nameZh:t.zh||'',
+    brand:'', cat:r.category||Object.keys(CATS)[0]||'dom', sub:null,
+    price:Math.round((+r.price||0)*100)/100,
+    article:r.sku||'', barcode:r.barcode||'', tn_ved:r.tn_ved||'',
+    length_cm:(d.l!==undefined&&d.l!==null)?d.l:undefined,
+    width_cm:(d.w!==undefined&&d.w!==null)?d.w:undefined,
+    height_cm:(d.h!==undefined&&d.h!==null)?d.h:undefined,
+    weight_g:(r.weight_g!==undefined&&r.weight_g!==null)?r.weight_g:undefined,
+    img:(r.images&&r.images[0])||'', imgs:(r.images||[]),
+    desc:'', usage:'', e:'🛍️', grad:['#f2f2ef','#e0e0da'], colors:[], sizes:[], vg:'', variants:[],
+    sellerId:r.seller_id||null, sellerName:'',
+    approved:r.status==='approved', hidden:r.status!=='approved',
+    sbRow:true, sbStatus:r.status||'pending'
+  };
+  if(p.imgs.length<2) delete p.imgs;
+  return p;
+}
+async function cloudProducts(){
+  if(!sb) return;
+  let rows=null;
+  try{ const r=await sb.from('products').select('*'); if(r.error) throw r.error; rows=r.data||[]; }
+  catch(e){ console.warn('products select:',e); return; }
+  SB_ONLINE=true;
+  SB_PRODUCTS=rows.map(mapProductRow).filter(p=>p.name);
+  if(SB_PRODUCTS.length){
+    SB_PRODUCTS.forEach(p=>{ const u=USERS.find(x=>x.id===p.sellerId); if(u) p.sellerName=u.name; });
+    loadContent(); updateCatsMenu();
+    route();
   }
 }
-/* Загрузка данных из облака при открытии страницы */
-async function cloudPull(){
-  if(!supabaseClient) return;
-  try{
-    const {data,error}=await supabaseClient.from('lva_store').select('key,value,updated_at');
-    if(error) throw error;
-    const meta=syncMeta();
-    let applied=0;
-    SUPA_MUTING=true;
-    try{
-      (data||[]).forEach(row=>{
-        if(SYNC_KEYS.indexOf(row.key)<0) return;
-        let cloudVal=null;
-        try{ cloudVal=JSON.stringify(row.value); }catch(e){ return; }
-        const local=localStorage.getItem(row.key);
-        if(local===cloudVal) return;
-        const cloudTs=Date.parse(row.updated_at)||0;
-        const localTs=meta[row.key]||0;
-        if(local&&localTs>cloudTs){ SUPA_QUEUE.add(row.key); return; } // локаль новее — выгрузим позже
-        try{ localStorage.setItem(row.key,cloudVal); }catch(e){ return; }
-        meta[row.key]=cloudTs; applied++;
-      });
-      setSyncMeta(meta);
-    } finally { SUPA_MUTING=false; }
-    if(applied){ reloadFromStorage(); toast('\u2601\uFE0F '+T('Обновлено из облака: ')+applied); }
-    if(SUPA_QUEUE.size){ if(SUPA_TIMER) clearTimeout(SUPA_TIMER); SUPA_TIMER=setTimeout(flushSync,1500); }
-  }catch(e){
-    console.warn('Supabase pull:',e); // таблица ещё не создана или нет сети — работаем локально
-  }
+function productPayload(p,status){
+  const title={ru:p.name||'',vi:p.nameVi||'',en:p.nameEn||'',zh:p.nameZh||''};
+  const dims={ l:p.length_cm!==undefined?(+p.length_cm||0):0, w:p.width_cm!==undefined?(+p.width_cm||0):0, h:p.height_cm!==undefined?(+p.height_cm||0):0 };
+  const uuid=p.sbRow?p.id:sbUidFor(p.id);
+  return {
+    id:uuid, seller_id:p.sellerId||(SB_PROFILE?SB_PROFILE.id:null),
+    sku:p.article||'', barcode:p.barcode||'', tn_ved:p.tn_ved||'',
+    title:title, category:p.cat||'', price:p.price||0,
+    stock_fbs:hasVariants(p)?(p.variants||[]).reduce((s,v)=>s+((v.stock_fbs!==undefined)?(+v.stock_fbs||0):((v.stock!==undefined)?(+v.stock||0):0)),0):((p.stock!==undefined)?(+p.stock||0):0),
+    stock_rts:hasVariants(p)?(p.variants||[]).reduce((s,v)=>s+((v.rts!==undefined)?(+v.rts||0):0),0):((p.rts!==undefined)?(+p.rts||0):0),
+    weight_g:p.weight_g!==undefined?(+p.weight_g||0):0,
+    dimensions_cm:dims,
+    images:(rawImgsOf(p)||[]).slice(0,6),
+    status:status||(p.sbStatus||'pending')
+  };
 }
-/* Обновление интерфейса после загрузки из облака */
-function reloadFromStorage(){
-  try{ EDITS=JSON.parse(localStorage.getItem(EDITS_KEY)||'{}'); }catch(e){}
-  try{ const s=JSON.parse(localStorage.getItem(PRODS_KEY)||'{"ov":{},"customs":[]}'); PROD_OV=s.ov||{}; CUSTOMS=s.customs||[]; }catch(e){}
-  try{ CATS=loadCats(); }catch(e){}
-  try{ CONTACTS=loadContacts(); }catch(e){}
-  try{ loadUsers(); }catch(e){}
-  loadContent();
-  try{ updateCatsMenu(); }catch(e){}
-  try{ updateHeaderAuth(); }catch(e){}
+async function sbSaveProduct(p,status){
+  if(!sb||!SB_PROFILE||!p) return;
+  try{
+    const {error}=await sb.from('products').upsert(productPayload(p,status));
+    if(error) console.warn('products upsert:',error.message);
+    else SB_ONLINE=true;
+  }catch(e){ console.warn('products upsert:',e); }
+}
+function sbDeleteProduct(id){
+  if(!sb) return;
+  const p=P.find(x=>x.id===id);
+  const uuid=p?(p.sbRow?p.id:sbUidMap()[id]):sbUidMap()[id];
+  if(!uuid) return;
+  try{ sb.from('products').delete().eq('id',uuid).then(r=>{ if(r&&r.error) console.warn('products delete:',r.error.message); },()=>{}); }catch(e){}
+}
+function sbProductStatus(id,status){
+  if(!sb) return;
+  const p=P.find(x=>x.id===id); if(!p) return;
+  try{ sb.from('products').update({status:status}).eq('id',p.sbRow?p.id:sbUidFor(id)).then(r=>{ if(r&&r.error) console.warn('products update:',r.error.message); },()=>{}); }catch(e){}
+}
+function sbProfileUpdate(uid,patch){
+  if(!sb||!SB_PROFILE||SB_PROFILE.sbRole!=='super_admin') return;
+  try{ sb.from('profiles').update(patch).eq('id',uid).then(r=>{ if(r&&r.error) console.warn('profiles update:',r.error.message); },()=>{}); }catch(e){}
+}
+function sbOrderStatus(oId,status){
+  if(!sb||!SB_PROFILE) return;
+  const o=ordersAll().find(x=>x.id===oId); if(!o||!o.sbOrderId) return;
+  try{ sb.from('orders').update({status:status}).eq('id',o.sbOrderId).then(r=>{ if(r&&r.error) console.warn('orders update:',r.error.message); },()=>{}); }catch(e){}
+}
+async function cloudSettings(){
+  if(!sb) return;
+  let rows=null;
+  try{ const r=await sb.from('platform_settings').select('*'); if(r.error) throw r.error; rows=r.data||[]; }
+  catch(e){ console.warn('platform_settings select:',e); return; }
+  SB_ONLINE=true;
+  const map={}; (rows||[]).forEach(r=>{ map[r.key]=r.value; });
+  const t=loadTariffs();
+  if(map.commissions&&typeof map.commissions==='object'){
+    const c=map.commissions;
+    t.seller={ sell:(c.sell!==undefined?c.sell:(c.default&&c.default.sell!==undefined?c.default.sell:10)),
+      refund:(c.refund!==undefined?c.refund:(c.default&&c.default.refund!==undefined?c.default.refund:0)),
+      cats:(c.cats&&typeof c.cats==='object')?c.cats:{} };
+  }
+  if(map.tariffs&&typeof map.tariffs==='object'){ t.buyer=Object.assign({},t.buyer,map.tariffs); }
+  saveTariffs(t);
   route();
 }
-/* Ручная выгрузка всех данных из Админ-панели */
-async function pushAllToCloud(){
-  if(!supabaseClient){ toast(T('Облако недоступно (нет соединения)')); return; }
-  const btn=document.getElementById('supaPushBtn');
-  const label=btn?btn.textContent:'';
-  if(btn){ btn.disabled=true; btn.textContent=T('Загрузка…'); }
+async function sbSaveSettings(t){
+  if(!sb||!SB_PROFILE||SB_PROFILE.sbRole!=='super_admin') return false;
   try{
-    const batch=SYNC_KEYS.map(key=>({ key, value:readStoreValue(key), updated_at:new Date().toISOString() }));
-    const {error}=await supabaseClient.from('lva_store').upsert(batch,{onConflict:'key'});
-    if(error) throw error;
-    const meta=syncMeta(); const now=Date.now();
-    batch.forEach(b=>{ meta[b.key]=now; });
-    setSyncMeta(meta);
-    if(btn){ btn.disabled=false; btn.textContent=label; }
-    toast('\u2601\uFE0F '+T('Загружено в облако (Supabase)'));
-  }catch(e){
-    console.warn('Supabase push all:',e);
-    if(btn){ btn.disabled=false; btn.textContent=label; }
-    toast(T('Ошибка загрузки в облако: ')+(e&&e.message?e.message:'сеть недоступна'));
-  }
+    const {error}=await sb.from('platform_settings').upsert([
+      {key:'commissions',value:{sell:t.seller.sell,refund:t.seller.refund,cats:t.seller.cats}},
+      {key:'tariffs',value:t.buyer}
+    ],{onConflict:'key'});
+    if(error){ console.warn('platform_settings upsert:',error.message); return false; }
+    return true;
+  }catch(e){ console.warn('platform_settings upsert:',e); return false; }
 }
-cloudPull();
+async function createSecureOrderRemote(pid,qty,method,addr,phone){
+  if(!sb) return null;
+  try{
+    const {data,error}=await sb.rpc('create_secure_order',{ p_product_id:pid, p_quantity:qty, p_delivery_method:method, p_delivery_address:addr, p_buyer_phone:phone });
+    if(error) throw error;
+    return data||{};
+  }catch(e){ return { __error:(e&&e.message)||'rpc failed' }; }
+}
+async function sbSignUp(email,pass,name,role){
+  if(!sb||!sb.auth) throw new Error(T('Supabase недоступен — регистрация временно невозможна'));
+  const {data,error}=await sb.auth.signUp({email:email,password:pass});
+  if(error) throw error;
+  const uid=data.user?data.user.id:null;
+  if(uid){
+    const row={ id:uid, email:email, full_name:name||'', role:role||'buyer', is_verified:false };
+    try{
+      const {error:err2}=await sb.from('profiles').upsert(row);
+      if(err2) console.warn('profiles upsert:',err2.message);
+    }catch(e){ console.warn('profiles upsert:',e); }
+    if(data.session) await sbLoadProfile(data.user);
+  }
+  return data;
+}
+async function sbInit(){
+  if(!sb){ route(); return; }
+  try{
+    sb.auth.onAuthStateChange((ev,session)=>{
+      if(session) sbLoadProfile(session.user);
+      else { SB_PROFILE=null; SB_ONLINE=true; updateHeaderAuth(); route(); }
+    });
+    const {data,error}=await sb.auth.getSession();
+    if(error) throw error;
+    if(data&&data.session) await sbLoadProfile(data.session.user);
+    SB_ONLINE=true;
+  }catch(e){ console.warn('Supabase auth init:',e); }
+  route();
+  await cloudProducts();
+  await cloudProfiles();
+  await cloudSettings();
+}
+sbInit();
+/* ---------- Характеристики и упаковка (карточка товара) ---------- */
+function specsBlockHTML(p){
+  const rows=[];
+  const push=(l,v,cc)=>{ if(v!==undefined&&v!==null&&v!=='') rows.push({l,v,cc}); };
+  push(T('Артикул'),p.article,true);
+  push(T('Штрихкод'),p.barcode,true);
+  if(p.length_cm!=null||p.width_cm!=null||p.height_cm!=null)
+    push(T('Габариты упаковки (Д × Ш × В)'),[p.length_cm,p.width_cm,p.height_cm].map(x=>x==null?'—':x).join(' × ')+' см');
+  push(T('Вес в упаковке'),p.weight_g!=null?p.weight_g+' г':null);
+  push(T('Код ТН ВЭД ЕАЭС'),p.tn_ved,true);
+  if(!rows.length) return '';
+  return `<div>
+    <h3>${T('Характеристики и упаковка')}</h3>
+    <table class="specstab">${rows.map(r=>`<tr><td>${esc(r.l)}</td><td>${esc(r.v)}${r.cc?` <button class="btn btn-ghost btn-xs" data-v="${esc(r.v)}" onclick="copySpec(this)" title="${T('Скопировать')}">⧉</button>`:''}</td></tr>`).join('')}</table>
+  </div>`;
+}
+function copySpec(btn){
+  const v=btn.getAttribute('data-v')||'';
+  const done=()=>toast('Скопировано');
+  if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(v).then(done).catch(()=>{fallbackCopy(v);done();});
+  else { fallbackCopy(v); done(); }
+}
+function fallbackCopy(v){
+  const ta=document.createElement('textarea'); ta.value=v;
+  ta.style.position='fixed'; ta.style.opacity='0';
+  document.body.appendChild(ta); ta.select();
+  try{ document.execCommand('copy'); }catch(e){}
+  document.body.removeChild(ta);
+}
+
+/* ---------- Условия доставки и возврата для покупателя ---------- */
+function termsShortHTML(){
+  const t=loadTariffs().buyer;
+  const d=cartSum()>=2500?T('бесплатно от 2 500 ₽'):fmt(t.delivery);
+  return T('Доставка при покупке')+': '+d+' · '+T('Возврат до подтверждения получения (ПВЗ)')+': '+fmt(t.returnBefore)+' · '+T('Возврат после получения')+' ('+t.returnDays+' '+T('дней')+'): '+t.returnAfter+'% '+T('от стоимости товара');
+}
+
+/* ---------- Импорт и экспорт каталога в Excel (.xlsx) ---------- */
+const EX_HEADERS=['Артикул','Название (RU)','Название (VI)','Название (EN)','Название (中文)','Категория','Цена (₽)','Остаток (шт)','Штрихкод','Длина в упаковке (см)','Ширина в упаковке (см)','Высота в упаковке (см)','Вес в упаковке (г)','Код ТН ВЭД ЕАЭС','Описание (RU)','Ссылка на фото'];
+function exCatLabel(p){ const c=CATS[p.cat]; let n=c?c.n:'Без категории'; if(c&&p.sub&&c.subs[p.sub]) n+=' · '+c.subs[p.sub]; return n; }
+function exStock(p){ if(hasVariants(p)) return ''; return p.stock!==undefined?p.stock:''; }
+function exRow(p){ return [p.article||'',p.name||'',p.nameVi||'',p.nameEn||'',p.nameZh||'',exCatLabel(p),p.price!=null?p.price:'',exStock(p),p.barcode||'',p.length_cm!=null?p.length_cm:'',p.width_cm!=null?p.width_cm:'',p.height_cm!=null?p.height_cm:'',p.weight_g!=null?p.weight_g:'',p.tn_ved||'',p.desc||'',p.img||'']; }
+function downloadExcelTemplate(){
+  if(typeof XLSX==='undefined'){ toast('Не удалось прочитать файл'); return; }
+  const rows=[
+    ['LVA-0001','Шампунь «Северный кедр» 350 мл','Dầu gội tuyết tùng 350ml','Siberian Cedar Shampoo 350ml','北方雪松洗发水 350ml','Красота и здоровье · Косметика',590,25,'4640012345678',6,6,22,380,'3304990000','Мягкое очищение для всех типов волос','https://example.com/photo1.jpg'],
+    ['LVA-0002','Термокружка «Тайга» 450 мл','Cốc giữ nhiệt Taiga 450ml','Taiga Thermal Mug 450ml','泰加保温杯 450ml','Дом и сад · Посуда',1290,40,'4640098765432',9,9,19,310,'7323930000','Двойные стальные стенки, держит тепло до 6 часов','https://example.com/photo2.jpg']
+  ];
+  const ws=XLSX.utils.aoa_to_sheet([EX_HEADERS].concat(rows));
+  ws['!cols']=[{wch:12},{wch:36},{wch:36},{wch:36},{wch:28},{wch:28},{wch:10},{wch:12},{wch:16},{wch:12},{wch:12},{wch:12},{wch:14},{wch:16},{wch:44},{wch:36}];
+  const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,ws,'Каталог');
+  XLSX.writeFile(wb,'LVAmarket_template.xlsx'); toast('Шаблон скачан');
+}
+function exportExcel(){
+  if(typeof XLSX==='undefined'){ toast('Не удалось прочитать файл'); return; }
+  const ws=XLSX.utils.aoa_to_sheet([EX_HEADERS].concat(P.map(exRow)));
+  const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,ws,'Каталог');
+  XLSX.writeFile(wb,'LVAmarket_catalog.xlsx'); toast('Каталог выгружен в Excel');
+}
+function excelBlockHTML(){
+  return `<details class="pf" style="margin:12px 0"><summary>${T('Массовая загрузка Excel (.xlsx)')}</summary>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+      <button class="btn btn-ghost btn-sm" onclick="downloadExcelTemplate()">${T('📥 Скачать шаблон Excel (.xlsx)')}</button>
+      <button class="btn btn-ghost btn-sm" onclick="exportExcel()">${T('📤 Экспорт товаров в Excel')}</button>
+      <label class="btn btn-ghost btn-sm" style="position:relative;overflow:hidden">${T('📂 Импорт из Excel (.xlsx)')}<input type="file" accept=".xlsx" style="position:absolute;left:0;top:0;width:100%;height:100%;opacity:0" onchange="importExcel(this)"></label>
+    </div>
+    <p style="color:var(--muted);font-size:12.5px;margin:8px 0 0">${T('Импорт обновляет товары с совпадающим Артикулом и добавляет новые; порядок столбцов — как в шаблоне.')}</p>
+  </details>`;
+}
+function resolveImportCat(v,mayCreate){
+  const t=String(v||'').trim();
+  if(!t) return {cat:Object.keys(CATS)[0]||'dom',sub:null};
+  if(CATS[t]) return {cat:t,sub:null};
+  let a=t, b=null;
+  const sep=t.indexOf('·')>-1?'·':(t.indexOf('|')>-1?'|':null);
+  if(sep){ const parts=t.split(sep); a=parts[0].trim(); b=parts.slice(1).join(' · ').trim(); }
+  for(const [ck,c] of Object.entries(CATS)){
+    if(c.n===a||ck===a){
+      if(b){ for(const [sk,sn] of Object.entries(c.subs||{})) if(sn===b) return {cat:ck,sub:sk}; return {cat:ck,sub:null}; }
+      return {cat:ck,sub:null};
+    }
+  }
+  for(const [ck,c] of Object.entries(CATS)) for(const [sk,sn] of Object.entries(c.subs||{})) if(sn===a) return {cat:ck,sub:sk};
+  if(mayCreate){ const key='cat'+Date.now(); CATS[key]={n:a,e:'🛍️',subs:{}}; saveCats(); return {cat:key,sub:null}; }
+  return {cat:Object.keys(CATS)[0]||'dom',sub:null};
+}
+function importExcel(input){
+  if(typeof XLSX==='undefined'){ toast('Не удалось прочитать файл'); return; }
+  const file=input.files&&input.files[0]; if(!file) return;
+  const me=curUser();
+  const isStaff=!!(me&&(me.role==='admin'||me.role==='moderator'));
+  const reader=new FileReader();
+  reader.onload=e=>{
+    let rows;
+    try{
+      const wb=XLSX.read(e.target.result,{type:'array'});
+      const ws=wb.Sheets[wb.SheetNames[0]];
+      rows=XLSX.utils.sheet_to_json(ws,{header:1,defval:''});
+    }catch(err){ toast('Не удалось прочитать файл'); return; }
+    if(!rows.length){ toast('Файл пуст или не подходит'); return; }
+    let added=0,updated=0;
+    const base=Date.now();
+    rows.slice(1).forEach((r,idx)=>{
+      if(!r||!r.length||r.every(x=>x===null||x==='')) return;
+      const val=i=>{ const x=r[i]; return x===undefined||x===null?'':String(x).trim(); };
+      const num=i=>{ const raw=val(i).replace(/\s/g,'').replace(',','.'); const m=raw.match(/^-?\d+(\.\d+)?$/); return m?parseFloat(m[0]):undefined; };
+      const article=val(0);
+      const catRes=resolveImportCat(val(5),isStaff);
+      const o={};
+      if(article) o.article=article;
+      const keys=['name','nameVi','nameEn','nameZh'], nk=[val(1),val(2),val(3),val(4)];
+      nk.forEach((n,j)=>{ if(n) o[keys[j]]=n; });
+      const price=num(6), stock=num(7);
+      o.cat=catRes.cat; o.sub=catRes.sub||null;
+      if(val(8)) o.barcode=val(8);
+      if(num(9)!==undefined) o.length_cm=num(9);
+      if(num(10)!==undefined) o.width_cm=num(10);
+      if(num(11)!==undefined) o.height_cm=num(11);
+      if(num(12)!==undefined) o.weight_g=num(12);
+      const tn=val(13).replace(/\D/g,''); if(tn) o.tn_ved=tn;
+      if(val(14)) o.desc=val(14);
+      const url=val(15);
+      if(url){ const u=normalizeImageUrl(url); o.imgs=[u]; o.img=u; }
+      const target=article?P.find(p=>p.article===article):null;
+      if(target){
+        if(hasVariants(target)){ delete o.price; delete o.stock; }
+        else { if(price!=null) o.price=price; if(stock!=null) o.stock=Math.max(0,Math.round(stock)); }
+        if(!o.name) delete o.name;
+        if(!o.article) delete o.article;
+        if(!o.barcode) delete o.barcode;
+        if(!o.tn_ved) delete o.tn_ved;
+        if(!o.desc) delete o.desc;
+        if(o.sub===null) delete o.sub;
+        ['length_cm','width_cm','height_cm','weight_g'].forEach(k=>{ if(o[k]===undefined) delete o[k]; });
+        const c=CUSTOMS.find(x=>x.id===target.id);
+        if(c) Object.assign(c,o);
+        else PROD_OV[target.id]=Object.assign(PROD_OV[target.id]||{},o);
+        updated++;
+      } else {
+        const name=o.name||o.nameVi||o.nameEn||o.nameZh||T('Товар из Excel');
+        if(price==null||price<=0) return;
+        const rec={id:'c'+(base+idx),name,grad:['#f2f2ef','#e0e0da'],colors:[],sizes:[],vg:'',variants:[],
+          cat:o.cat,sub:o.sub||null,price:price,
+          article:o.article||'',barcode:o.barcode||'',tn_ved:o.tn_ved||'',desc:o.desc||'',
+          stock:stock!=null?Math.max(0,Math.round(stock)):undefined,e:'🛍️'};
+        if(o.nameVi) rec.nameVi=o.nameVi; if(o.nameEn) rec.nameEn=o.nameEn; if(o.nameZh) rec.nameZh=o.nameZh;
+        if(o.length_cm!==undefined) rec.length_cm=o.length_cm;
+        if(o.width_cm!==undefined) rec.width_cm=o.width_cm;
+        if(o.height_cm!==undefined) rec.height_cm=o.height_cm;
+        if(o.weight_g!==undefined) rec.weight_g=o.weight_g;
+        if(o.img) rec.img=o.img; if(o.imgs) rec.imgs=o.imgs;
+        if(me&&!isStaff){ rec.sellerId=me.id; rec.sellerName=me.name; rec.approved=true; }
+        Object.keys(rec).forEach(k=>{ if(rec[k]===undefined) delete rec[k]; });
+        CUSTOMS.push(rec); added++;
+      }
+    });
+    saveProds(); loadContent(); route();
+    toast(fmtMsg('Импорт завершен: добавлено {a}, обновлено {b}',{a:added,b:updated}));
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+/* ---------- Форма тарифов (админ) ---------- */
+function addTariffCat(){
+  const inp=document.getElementById('tarNewCat'); if(!inp) return;
+  const n=(inp.value||'').trim();
+  if(!n){ toast(T('Название категории')); inp.focus(); return; }
+  CATS['cat'+Date.now()]={n:n,e:'🛍️',subs:{}};
+  saveCats(); loadContent(); route(); toast(T('Категория добавлена'));
+}
+function saveTariffForm(){
+  const gN=id=>{ const el=document.getElementById(id); if(!el) return NaN; const t=(el.value||'').replace(/\s/g,'').replace(',','.'); return /^-?\d+(\.\d+)?$/.test(t)?parseFloat(t):NaN; };
+  const sellDef=document.querySelector('.tar-sell-def'), refDef=document.querySelector('.tar-ref-def');
+  const sd=(sellDef&&sellDef.value||'').replace(/\s/g,'').replace(',','.');
+  const rd=(refDef&&refDef.value||'').replace(/\s/g,'').replace(',','.');
+  if(!/^\d+(\.\d+)?$/.test(sd)||!/^\d+(\.\d+)?$/.test(rd)){ toast('Проверьте значения тарифов'); return; }
+  const deliv=gN('tarDeliv'), retB=gN('tarRetB'), retA=gN('tarRetA'), retD=gN('tarRetD');
+  if(!(deliv>=0)||!(retB>=0)||!(retA>=0&&retA<=100)||!(Number.isInteger(retD)&&retD>0)){
+    toast('Проверьте значения тарифов'); return;
+  }
+  const t=loadTariffs();
+  t.seller.sell=parseFloat(sd); t.seller.refund=parseFloat(rd);
+  t.seller.cats={};
+  document.querySelectorAll('.tar-sell').forEach(el=>{
+    const ck=el.getAttribute('data-cat'); if(!ck) return;
+    const v=(el.value||'').replace(/\s/g,'').replace(',','.');
+    const rf=document.querySelector('.tar-ref[data-cat="'+ck+'"]');
+    const rv=(rf&&rf.value||'').replace(/\s/g,'').replace(',','.');
+    if(v!==''||rv!==''){
+      t.seller.cats[ck]={};
+      if(v!==''){ if(!/^\d+(\.\d+)?$/.test(v)||+v<0||+v>100){ toast('Проверьте значения тарифов'); return; } t.seller.cats[ck].sell=+v; }
+      if(rv!==''){ if(!/^\d+(\.\d+)?$/.test(rv)||+rv<0||+rv>100){ toast('Проверьте значения тарифов'); return; } t.seller.cats[ck].refund=+rv; }
+      if(!Object.keys(t.seller.cats[ck]).length) delete t.seller.cats[ck];
+    }
+  });
+  t.buyer={delivery:deliv,returnBefore:retB,returnAfter:retA,returnDays:retD};
+  if(sb&&SB_PROFILE&&SB_PROFILE.sbRole!=='super_admin'){ toast(T('Изменять тарифы может только супер-администратор')); return; }
+  saveTariffs(t);
+  sbSaveSettings(t).then(ok=>{ toast(ok?T('Тарифы сохранены и синхронизированы с базой'):T('Тарифы сохранены (локально)')); route(); });
+}
+
 </script>
 </body>
 </html>
