@@ -80,6 +80,13 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--accent);outline-
 header{position:sticky;top:0;z-index:50;background:var(--card);border-bottom:1px solid var(--line)}
 .topbar{background:var(--ink);color:#fff;font-size:12.5px;text-align:center;padding:7px 10px}
 .topbar b{color:#8fe3b8}
+.topbar .marq{overflow:hidden;white-space:nowrap}
+.marq-track{display:inline-block;white-space:nowrap;animation:marqMove 26s linear infinite}
+.topbar:hover .marq-track{animation-play-state:paused}
+@keyframes marqMove{0%{transform:translateX(0)}100%{transform:translateX(-50%)}}
+.adrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:7px 0;border-bottom:1px solid var(--line)}
+.adrow .adtxt{flex:1;min-width:160px}
+.adrow .adlang{font-size:12px;color:var(--muted)}
 .hrow{display:flex;align-items:center;gap:12px;padding:12px 0}
 .logo{font-weight:800;font-size:21px;letter-spacing:-.5px;white-space:nowrap}
 .logo span{color:var(--accent)}
@@ -505,7 +512,7 @@ footer li{list-style:none;margin:6px 0}
 </head>
 <body>
 
-<div class="topbar">Бесплатная доставка от 2 500 ₽ по всей России · <b>Скидка −10% на первый заказ</b> по промокоду <b>LVA10</b></div>
+<div class="topbar" id="topbarAds"><div class="marq" data-ntr><div class="marq-track" id="marqTrack"></div></div></div>
 
 <header>
   <div class="wrap">
@@ -1304,6 +1311,16 @@ const TR={
 'Поиск товаров…':{vi:'Tìm kiếm sản phẩm…',en:'Search products…',zh:'搜索商品…'},
 'Корзина':{vi:'Giỏ hàng',en:'Cart',zh:'购物车'},
 'Бесплатная доставка от 2 500 ₽ по всей России · ':{vi:'Miễn phí giao hàng toàn Nga từ 2 500 ₽ · ',en:'Free delivery across Russia from ₽2,500 · ',zh:'全俄境内满 2 500 ₽ 免运费 · '},
+'Все языки':{vi:'Tất cả ngôn ngữ',en:'All languages',zh:'所有语言'},
+'Выкл':{vi:'Tắt',en:'Off',zh:'关'},
+'Объявления в бегущей строке':{vi:'Thông báo trong dải chạy',en:'Announcements in the marquee',zh:'跑马灯公告'},
+'Текст объявления':{vi:'Nội dung thông báo',en:'Announcement text',zh:'公告内容'},
+'Язык показа':{vi:'Ngôn ngữ hiển thị',en:'Display language',zh:'显示语言'},
+'➕ Добавить объявление':{vi:'➕ Thêm thông báo',en:'➕ Add announcement',zh:'➕ 添加公告'},
+'Активных объявлений нет — верхняя строка скрыта':{vi:'Không có thông báo nào — dải trên đã ẩn',en:'No active announcements — the top bar is hidden',zh:'暂无有效公告 — 顶栏已隐藏'},
+'Введите текст объявления':{vi:'Hãy nhập nội dung thông báo',en:'Enter announcement text',zh:'请输入公告内容'},
+'Объявление добавлено':{vi:'Đã thêm thông báo',en:'Announcement added',zh:'公告已添加'},
+'Объявление удалено':{vi:'Đã xóa thông báo',en:'Announcement deleted',zh:'公告已删除'},
 'Скидка −10% на первый заказ':{vi:'Giảm 10% cho đơn đầu tiên',en:'10% off your first order',zh:'首单立减 10%'},
 ' по промокоду ':{vi:' với mã giảm giá ',en:' with promo code ',zh:' 使用优惠码 '},
 'Сделано в России':{vi:'Sản xuất tại Nga',en:'Made in Russia',zh:'俄罗斯制造'},
@@ -2607,6 +2624,7 @@ function afterRender(){
   updateAdminBar();
   updateHeaderAuth();
   translateDOM();
+  renderAdsBar();
   legalRender();
   legalNotice();
   refreshImgsBoxes();
@@ -2618,6 +2636,54 @@ function afterRender(){
 function updateAdminBar(){
   document.getElementById('adminbar').classList.toggle('show',isAdmin());
 }
+
+/* ---------- Объявления (верхняя бегущая строка) ---------- */
+const AD_LANGS={all:'Все языки',ru:'RU',vi:'VI',en:'EN',zh:'中文'};
+let ADS=[];
+function adsLoad(){
+  try{
+    const raw=localStorage.getItem('lva_ads');
+    if(raw===null){ ADS=[{id:'ad_def1',text:'Бесплатная доставка от 2 500 ₽ по всей России · Скидка −10% на первый заказ по промокоду LVA10',lang:'all',on:true}]; return; }
+    ADS=raw?JSON.parse(raw):[]; if(!Array.isArray(ADS)) ADS=[];
+  }catch(e){ ADS=[]; }
+}
+function adsActive(){ return ADS.filter(a=>a&&a.on&&(a.lang==='all'||a.lang===LANG||!a.lang)); }
+function renderAdsBar(){
+  const bar=document.getElementById('topbarAds'); if(!bar) return;
+  const track=document.getElementById('marqTrack'); if(!track) return;
+  const list=adsActive().map(a=>esc(String(a.text||'').trim())).filter(Boolean);
+  if(!list.length){ bar.style.display='none'; return; }
+  bar.style.display='';
+  const s=list.join(' · ')+' · ';
+  track.textContent='';
+  const sp1=document.createElement('span'); sp1.textContent=s;
+  const sp2=document.createElement('span'); sp2.textContent=s;
+  track.appendChild(sp1); track.appendChild(sp2);
+  track.style.animationDuration=Math.max(18,Math.round(s.length*0.32))+'s';
+}
+function adsSave(){
+  try{ localStorage.setItem('lva_ads',JSON.stringify(ADS)); }catch(e){}
+  renderAdsBar();
+  if(sb&&SB_PROFILE&&SB_PROFILE.sbRole==='super_admin'){
+    try{ sb.from('platform_settings').upsert([{key:'ads',value:ADS}],{onConflict:'key'}).then(r=>{ if(r&&r.error) console.warn('platform_settings upsert:',r.error.message); },()=>{}); }catch(e){}
+  }
+}
+function adsListHTML(){
+  if(!ADS.length) return '<p style="color:var(--muted);font-size:14px">'+esc(T('Активных объявлений нет — верхняя строка скрыта'))+'</p>';
+  return ADS.map((a,i)=>`<div class="adrow"><span class="adtxt">${esc(a.text||'')}</span><span class="adlang">${esc(AD_LANGS[a.lang]||'Все языки')}</span><label style="display:flex;align-items:center;gap:6px;font-size:13px;white-space:nowrap"><input type="checkbox" ${a.on?'checked':''} onchange="adToggle(${i},this.checked)"> ${a.on?esc(T('Вкл')):esc(T('Выкл'))}</label><button class="btn btn-ghost btn-sm" style="color:var(--danger);border-color:var(--danger)" onclick="adDel(${i})">🗑 Удалить</button></div>`).join('');
+}
+function adsRefreshList(){ const el=document.getElementById('adList'); if(el) el.innerHTML=adsListHTML(); }
+function adAdd(){
+  const inp=document.getElementById('adText'), sel=document.getElementById('adLang');
+  const text=inp?inp.value.trim():''; const lang=sel?sel.value:'all';
+  if(!text){ toast('Введите текст объявления'); if(inp) inp.focus(); return; }
+  ADS.push({id:'ad'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),text:text,lang:lang,on:true});
+  adsSave(); adsRefreshList(); if(inp) inp.value='';
+  toast('Объявление добавлено');
+}
+function adToggle(i,on){ if(!ADS[i]) return; ADS[i].on=!!on; adsSave(); adsRefreshList(); }
+function adDel(i){ if(!ADS[i]) return; ADS.splice(i,1); adsSave(); adsRefreshList(); toast('Объявление удалено'); }
+adsLoad(); renderAdsBar();
 
 /* ---------- Проверка орфографии ---------- */
 const TYPOS={
@@ -3944,7 +4010,7 @@ function renderAdmin(){
   if(PERMS[tab]&&!hasPerm(u,PERMS[tab])){
     body=`<div class="okbox" style="max-width:640px;background:var(--bg2);border-color:var(--line)"><div class="big">🔒</div><p>Этот раздел недоступен для вашей роли. Обратитесь к Super Admin — право «${RIGHTS[PERMS[tab]]}» можно выдать во вкладке «Администраторы и модераторы».</p></div>`;
   } else if(tab==='profiles'){
-    if(!window.__sbProfRefresh){ window.__sbProfRefresh=true; cloudProfiles().then(()=>{ window.__sbProfRefresh=false; route(); }).catch(()=>{ window.__sbProfRefresh=false; }); }
+    if(!window.__sbProfRefresh){ window.__sbProfRefresh=true; cloudProfiles().then(()=>{ route(); }).catch(()=>{}).finally(()=>{ window.__sbProfRefresh=false; }); }
     const pend=pendingSellers();
     body=`<div class="adm-note" style="font-size:13.5px;color:var(--muted);margin-bottom:12px">Заявки продавцов: первичная регистрация юрлица и изменения реквизитов. До одобрения первичной регистрации товары продавцу заблокированы; при изменениях на витрине действуют прежние данные.</div>
     ${pend.length?pend.map(x=>{const pr=sellerProfileOf(x);return `<div class="catrow"><div class="cathead"><b>${esc(x.name)}</b><span class="cnt">${esc(x.email)}</span><span class="cnt">${pr.status==='pending'?'Новая регистрация':'Изменение профиля'}</span></div>
@@ -3952,8 +4018,8 @@ function renderAdmin(){
       ${diffTableHTML(pr)}
       <div style="margin-top:10px"><button class="btn btn-primary btn-sm" onclick="approveSellerProfile('${x.id}')">Одобрить</button> <button class="btn btn-ghost btn-sm" style="color:var(--danger);border-color:var(--danger)" onclick="rejectSellerProfile('${x.id}')">Отклонить</button></div></div>`;}).join(''):'<p style="color:var(--muted)">Заявок нет — все профили обработаны.</p>'}
     <h3>Все продавцы</h3>
-    <div style="overflow-x:auto"><table class="adm-table"><tr><th>Продавец</th><th>E-mail</th><th>ИНН</th><th>Форма</th><th>Статус</th></tr>
-    ${USERS.filter(x=>x.role==='seller').map(x=>{const pr=sellerProfileOf(x);const S={draft:'Черновик',pending:'На проверке',changes:'Изменения на проверке',approved:'Одобрен',rejected:'Отклонён'};return `<tr><td><b>${esc(x.name)}</b></td><td>${esc(x.email)}</td><td>${pr?esc(pr.inn||'—'):'—'}</td><td>${pr?({ooo:'ООО',ip:'ИП',self:'Самозанятый'}[pr.legal]||'—'):'—'}</td><td>${pr?(S[pr.status]||pr.status):'—'}${pr&&pr.status==='rejected'?'<br><span style="color:var(--danger)">'+esc(pr.rejectReason||'')+'</span>':''}</td></tr>`;}).join('')}</table></div>`;
+    <div style="overflow-x:auto"><table class="adm-table"><tr><th>Продавец</th><th>E-mail</th><th>Телефон</th><th>ИНН</th><th>Форма</th><th>Статус</th></tr>
+    ${USERS.filter(x=>x.role==='seller').map(x=>{const pr=sellerProfileOf(x);const S={draft:'Черновик',pending:'На проверке',changes:'Изменения на проверке',approved:'Одобрен',rejected:'Отклонён'};const tel=pr&&(pr.phone||(pr.pendingData&&pr.pendingData.phone))?String(pr.phone||(pr.pendingData&&pr.pendingData.phone)):'';const telHtml=tel?'<a href="tel:'+esc(tel.replace(/[^+\d]/g,''))+'">'+esc(tel)+'</a>':'—';return `<tr><td><b>${esc(x.name)}</b></td><td>${esc(x.email)}</td><td>${telHtml}</td><td>${pr?esc(pr.inn||'—'):'—'}</td><td>${pr?({ooo:'ООО',ip:'ИП',self:'Самозанятый'}[pr.legal]||'—'):'—'}</td><td>${pr?(S[pr.status]||pr.status):'—'}${pr&&pr.status==='rejected'?'<br><span style="color:var(--danger)">'+esc(pr.rejectReason||'')+'</span>':''}</td></tr>`;}).join('')}</table></div>`;
   } else if(tab==='users'){
     body=`<div class="adm-note" style="font-size:13.5px;color:var(--muted);margin-bottom:12px">Пользователи: ${USERS.length}. Продавцов можно верифицировать (подтвердить статус ИП/ООО), любые аккаунты — блокировать, разблокировать или удалить.</div>
     <div style="overflow-x:auto"><table class="adm-table"><tr><th>Пользователь</th><th>E-mail</th><th>Роль</th><th>Статус</th><th>Действия</th></tr>
@@ -3994,6 +4060,13 @@ function renderAdmin(){
       <button class="btn ${editMode?'btn-primary':'btn-dark'}" onclick="toggleEditMode()">${editMode?'✓ Режим правок включён':'✏️ Включить режим прямого редактирования'}</button>
     </div>
     <p style="font-size:14px;color:var(--ink2)">Включите режим и откройте любую страницу: тексты подсветятся зелёной пунктирной рамкой, правьте их прямо на месте — изменения сохраняются автоматически.</p>
+    <h2>📢 Объявления в бегущей строке</h2>
+    <div class="frow">
+      <div class="field"><label class="fl" for="adText">Текст объявления</label><input id="adText" maxlength="160" placeholder="Например: Скидка −10% на первый заказ по промокоду LVA10"></div>
+      <div class="field"><label class="fl" for="adLang">Язык показа</label><select id="adLang"><option value="all">Все языки</option><option value="ru">RU</option><option value="vi">VI</option><option value="en">EN</option><option value="zh">中文</option></select></div>
+      <div class="field" style="align-self:flex-end"><button class="btn btn-primary btn-sm" type="button" onclick="adAdd()">➕ Добавить объявление</button></div>
+    </div>
+    <div id="adList">${adsListHTML()}</div>
     <h2>Проверка орфографии</h2>
     <button class="btn btn-dark btn-sm" onclick="runScan()">🔍 Запустить проверку</button>
     <div id="scanOut"></div>
@@ -4349,6 +4422,7 @@ function sellerProfileFromSbRow(r,email){
   };
   const pp=parsePendingProfile(r.pending_profile);
   if(pp) pr.pendingData=pp;
+  if(r.pending_profile!==undefined) pr.pending_profile=r.pending_profile;
   return pr;
 }
 function parsePendingProfile(pp){
@@ -4561,6 +4635,16 @@ async function cloudSettings(){
     t.seller={ sell:(c.sell!==undefined?c.sell:(c.default&&c.default.sell!==undefined?c.default.sell:10)),
       refund:(c.refund!==undefined?c.refund:(c.default&&c.default.refund!==undefined?c.default.refund:0)),
       cats:(c.cats&&typeof c.cats==='object')?c.cats:{} };
+  }
+  if(map.ads){
+    try{
+      const arr=typeof map.ads==='string'?JSON.parse(map.ads):map.ads;
+      if(Array.isArray(arr)){
+        ADS=arr.filter(a=>a&&a.text);
+        try{ localStorage.setItem('lva_ads',JSON.stringify(ADS)); }catch(e){}
+        renderAdsBar();
+      }
+    }catch(e){}
   }
   if(map.tariffs&&typeof map.tariffs==='object'){ t.buyer=Object.assign({},t.buyer,map.tariffs); }
   saveTariffs(t);
