@@ -872,6 +872,46 @@ function readProfileForm(root){
   if(!validBik(o.bik)) bad.prBik=true;
   return {data:o,bad};
 }
+/* ---- Автоподстановка реквизитов по ИНН: Edge Function lookup-inn на Supabase (ключ DaData только на сервере) ---- */
+const INN_BUSY={};
+function innAutoSearch(el){
+  const v=((el&&el.value)||'').replace(/\D/g,'');
+  if(/^\d{10}(\d{2})?$/.test(v)) innLookupFlow(el.id==='rInn'?'reg':'profile');
+}
+async function innLookupFlow(ctx){
+  const innId=(ctx==='reg')?'rInn':'prInn';
+  const el=document.getElementById(innId); if(!el) return;
+  const inn=el.value.replace(/\D/g,'');
+  if(!/^\d{10}(\d{2})?$/.test(inn)){ toast(T('Введите ИНН: 10 цифр для ООО или 12 для ИП')); return; }
+  if(!sb){ toast(T('Supabase недоступен — поиск по ИНН невозможен')); return; }
+  if(INN_BUSY[ctx]) return; INN_BUSY[ctx]=true;
+  const btn=document.getElementById(ctx==='reg'?'rInnBtn':'prInnBtn');
+  if(btn){ btn.disabled=true; btn.textContent=T('Поиск…'); }
+  try{
+    const { data, error } = await sb.functions.invoke('lookup-inn', { body: { inn: inn } });
+    if(error){ toast(T('Ошибка поиска по ИНН')+((error&&error.message)?': '+error.message:'')); return; }
+    if(data&&data.suggestions&&data.suggestions.length>0){
+      const s=data.suggestions[0].data||{};
+      const set=(id,val)=>{ const f=document.getElementById(id); if(!f||!val) return; f.value=val; const fd=f.closest('.field'); if(fd) fd.classList.remove('bad'); };
+      const reg=(ctx==='reg');
+      const legal=(s.type==='LEGAL')?(reg?'ООО':'ooo'):((s.type==='INDIVIDUAL')?(reg?'ИП':'ip'):null);
+      if(legal) set(reg?'rLegal':'prLegal',legal);
+      set(reg?'rCompany':'prEntity',(s.name&&s.name.short_with_opf)||'');
+      set(reg?'rOgrn':'prOgrn',s.ogrn||'');
+      set(reg?'rAddr':'prAddr',s.address?(s.address.unrestricted_value||s.address.value):'');
+      const st=s.state?(s.state.status):(s.status||'ACTIVE');
+      if(st&&st!=='ACTIVE') toast(T('Компания найдена, но её статус не активен')+': '+st);
+      else toast(T('Реквизиты загружены из ЕГРЮЛ/ЕГРИП по ИНН'));
+    } else {
+      toast(T('Компания по ИНН не найдена'));
+    }
+  }catch(e){
+    toast(T('Ошибка поиска по ИНН')+((e&&e.message)?': '+e.message:''));
+  }finally{
+    if(btn){ btn.disabled=false; btn.textContent='🔍 '+T('Найти по ИНН'); }
+    INN_BUSY[ctx]=false;
+  }
+}
 function submitSellerProfile(){
   const u=curUser(); if(!u) return;
   const {data,bad}=readProfileForm(document.getElementById('profForm'));
@@ -886,26 +926,43 @@ function submitSellerProfile(){
     pendingData:data,submittedAt:new Date().toISOString(),rejectReason:null
   });
   if(first&&!pr.entity) u.sellerProfile=Object.assign({},u.sellerProfile,{pendingData:data});
-  if(sb&&SB_PROFILE&&SB_PROFILE.id===u.id){
-    try{
-      sb.from('profiles').update({ role:'seller', legal_type:SB_LEGAL_REV[data.legal]||'ООО',
-        company_name:data.entity||'', inn:data.inn||'', ogrn:data.ogrn||'', is_verified:false })
-        .eq('id',u.id).then(r=>{ if(r&&r.error) console.warn('profiles update:',r.error.message); },()=>{});
-    }catch(e){}
+  if(sb&&SB_PROFILE&&(SB_PROFILE.id===u.id||SB_PROFILE.sbRole==='super_admin')){
+    const cols=sbSellerColsFromLocal(data);
+    cols.seller_status='pending';
+    cols.pending_profile=sellerColsPending(data);
+    if(first) cols.is_verified=false;
+    sbUpdateProfileFlexible(u.id,cols).then(err=>{
+      if(err) toast('Не удалось сохранить реквизиты в базу'+(err.message?': '+err.message:''));
+    },()=>{});
   }
   saveUsers(); route();
   toast(pr.status==='approved'?'Изменения отправлены на проверку администратору':'Профиль отправлен на проверку — добавление товаров откроется после одобрения');
 }
-function approveSellerProfile(uid){
+async function approveSellerProfile(uid){
   const t=USERS.find(x=>x.id===uid); const pr=sellerProfileOf(t);
   if(!t||!pr) return;
   if(!pr.pendingData&&!sb) return;
   if(pr.pendingData) Object.assign(pr,pr.pendingData,{status:'approved',pendingData:null,rejectReason:null,approvedAt:new Date().toISOString()});
   else { pr.status='approved'; pr.rejectReason=null; pr.approvedAt=new Date().toISOString(); }
   if(t.role==='seller') t.verified=true;
-  saveUsers(); sbProfileUpdate(uid,{is_verified:true}); route(); toast('Профиль продавца одобрен — товары разблокированы');
+  saveUsers();
+  if(sb){
+    const cols=sbSellerColsFromLocal(pr);
+    cols.seller_status='approved';
+    cols.verified=true;
+    cols.is_verified=true;
+    cols.pending_profile=null;
+    const err=await sbUpdateProfileFlexible(uid,cols);
+    if(err){
+      toast('Ошибка Supabase: не удалось одобрить профиль'+(err.message?': '+err.message:''));
+      route();
+      return;
+    }
+    await cloudProfiles();
+  }
+  route(); toast('Профиль продавца одобрен — товары разблокированы');
 }
-function rejectSellerProfile(uid){
+async function rejectSellerProfile(uid){
   const t=USERS.find(x=>x.id===uid); const pr=sellerProfileOf(t);
   if(!t||!pr) return;
   const reason=prompt('Укажите причину отказа (сообщение продавцу):','Данные не соответствуют требованиям');
@@ -913,7 +970,17 @@ function rejectSellerProfile(uid){
   if(!pr.pendingData&&!sb) return;
   pr.status=pr.status==='changes'?'approved':'rejected';
   pr.rejectReason=reason.trim()||'Причина не указана'; pr.pendingData=null;
-  saveUsers(); sbProfileUpdate(uid,{is_verified:pr.status==='approved'}); route(); toast('Изменения отклонены — продавцу отправлена причина');
+  saveUsers();
+  if(sb){
+    const err=await sbUpdateProfileFlexible(uid,{ seller_status:pr.status, pending_profile:null, is_verified:pr.status==='approved' });
+    if(err){
+      toast('Ошибка Supabase: не удалось сохранить решение'+(err.message?': '+err.message:''));
+      route();
+      return;
+    }
+    await cloudProfiles();
+  }
+  route(); toast('Изменения отклонены — продавцу отправлена причина');
 }
 function pendingSellers(){ return USERS.filter(u=>u.role==='seller'&&sellerProfileOf(u)&&(sellerProfileOf(u).status==='pending'||sellerProfileOf(u).status==='changes')); }
 function profileDiffRows(u){
@@ -1701,6 +1768,20 @@ const TR={
 '✕ Удалить вариант':{vi:'✕ Xóa phân loại',en:'✕ Remove variant',zh:'✕ 删除变体'},
 '+ Добавить вариант':{vi:'+ Thêm phân loại',en:'+ Add variant',zh:'+ 添加变体'},
 'варианты':{vi:'phân loại',en:'variants',zh:'变体'},
+'Найти по ИНН':{vi:'Tra cứu theo mã số thuế (INN)',en:'Look up by INN',zh:'按 INN 查询'},
+'Поиск…':{vi:'Đang tra cứu…',en:'Searching…',zh:'搜索中…'},
+'Supabase недоступен — поиск по ИНН невозможен':{vi:'Supabase không khả dụng — không thể tra cứu theo INN',en:'Supabase is unavailable — INN lookup is not possible',zh:'Supabase 不可用，无法按 INN 查询'},
+'Реквизиты загружены из ЕГРЮЛ/ЕГРИП по ИНН':{vi:'Đã tải thông tin doanh nghiệp từ EGRUL/EGRIP theo INN',en:'Company details loaded from EGRUL/EGRIP by INN',zh:'已按 INN 从工商登记加载公司信息'},
+'Компания найдена, но её статус не активен':{vi:'Tìm thấy công ty nhưng trạng thái không hoạt động',en:'Company found, but its status is not active',zh:'已找到公司，但其状态非有效'},
+'Компания по ИНН не найдена':{vi:'Không tìm thấy công ty theo INN',en:'No company found for this INN',zh:'未找到该 INN 对应的公司'},
+'Ошибка поиска по ИНН':{vi:'Lỗi tra cứu theo INN',en:'INN lookup error',zh:'INN 查询出错'},
+'Не удалось сохранить реквизиты в базу':{vi:'Không thể lưu thông tin doanh nghiệp vào cơ sở dữ liệu',en:'Failed to save company details to the database',zh:'无法将公司信息保存到数据库'},
+'Ошибка Supabase: не удалось одобрить профиль':{vi:'Lỗi Supabase: không thể phê duyệt hồ sơ',en:'Supabase error: failed to approve the profile',zh:'Supabase 错误：无法批准资料'},
+'Ошибка Supabase: не удалось сохранить решение':{vi:'Lỗi Supabase: không thể lưu quyết định',en:'Supabase error: failed to save the decision',zh:'Supabase 错误：无法保存决定'},
+'ОГРН / ОГРНИП':{vi:'OGRN / OGRNIP',en:'OGRN / OGRNIP',zh:'OGRN / OGRNIP'},
+'Юридический адрес':{vi:'Địa chỉ pháp lý',en:'Legal address',zh:'法定地址'},
+'г. Москва, ул. Ленина, 1, офис 10':{vi:'tp. Moskva, phố Lenin, 1, văn phòng 10',en:'10 Lenina St., Moscow',zh:'莫斯科市列宁街1号10室'},
+'ОГРН — 13 цифр, ОГРНИП — 15 цифр':{vi:'OGRN — 13 chữ số, OGRNIP — 15 chữ số',en:'OGRN — 13 digits, OGRNIP — 15 digits',zh:'OGRN 为 13 位数字，OGRNIP 为 15 位数字'},
 '__SENTINEL__':{vi:'',en:'',zh:''}
 };
 let TRK=null;
@@ -1883,7 +1964,7 @@ function cardHTML(p){
   const out=availableQty(p)<=0;
   return `<div class="card">
     <div class="ph ${p.gradCss.replace('background:','bg')}" style="${p.gradCss}">
-      ${p.img?`${p.e}<img class="phimg" src="${esc(normalizeImageUrl(p.img))}" alt="${esc(prodName(p))}" loading="lazy" onerror="this.remove()">`:p.e}
+      ${p.img?`${p.e}<img class="phimg" src="${esc(normalizeImageUrl(p.img))}" alt="${esc(prodName(p))}" loading="lazy" onerror="imgOnErr(this)">`:p.e}
       <button class="favbtn ${isFav(p.id)?'on':''}" onclick="toggleFav('${p.id}')" title="В избранное">${isFav(p.id)?'♥':'♡'}</button>
       ${p.tag?`<span class="tag${p.tag==='new'?' new':''}">${p.tag==='sale'?'−'+Math.round((1-p.price/p.old)*100)+'%':p.tag==='hit'?'ХИТ':'NEW'}</span>`:''}
       ${out?'<span class="tag">Закончился</span>':''}
@@ -2052,10 +2133,10 @@ function renderProduct(id){
   </div>
   <div class="wrap pd">
     <div><div class="pdph" style="${p.gradCss}" id="pdGallery" data-pid="${p.id}" data-idx="0">${ims.length?`
-      <div class="pdtrack" id="pdTrack">${ims.map(u=>`<img class="pdphimg" src="${esc(u)}" alt="${esc(prodName(p))}" loading="lazy" draggable="false" onerror="this.style.opacity=0">`).join('')}</div>
+      <div class="pdtrack" id="pdTrack">${ims.map(u=>`<img class="pdphimg" src="${esc(u)}" alt="${esc(prodName(p))}" loading="lazy" draggable="false" onerror="imgOnErr(this,'fade')">`).join('')}</div>
       ${ims.length>1?`<button class="pnav prev" type="button" aria-label="Предыдущее фото" onclick="galGo(-1)">‹</button><button class="pnav next" type="button" aria-label="Следующее фото" onclick="galGo(1)">›</button><div class="pddots">${ims.map((_,i)=>`<button class="pdot ${i===0?'on':''}" type="button" onclick="galSet(${i})"></button>`).join('')}</div><div class="pdcounter" id="pdCounter">1 / ${ims.length}</div>`:''}`:p.e}
       <button class="favbtn ${isFav(p.id)?'on':''}" style="font-size:22px;width:44px;height:44px" onclick="toggleFav('${p.id}')">${isFav(p.id)?'♥':'♡'}</button></div>
-      ${ims.length>1?`<div class="pdthumbs">${ims.map((u,i)=>`<img class="pdthumb ${i===0?'on':''}" src="${esc(u)}" alt="" loading="lazy" onerror="this.remove()" onclick="galSet(${i})">`).join('')}</div>`:''}</div>
+      ${ims.length>1?`<div class="pdthumbs">${ims.map((u,i)=>`<img class="pdthumb ${i===0?'on':''}" src="${esc(u)}" alt="" loading="lazy" onerror="imgOnErr(this)" onclick="galSet(${i})">`).join('')}</div>`:''}</div>
     <div>
       <div class="ccat">${catLabel(p)} · ${esc(p.brand)}</div>
       <h1>${esc(prodName(p))}</h1>
@@ -2192,7 +2273,7 @@ function renderCart(){
     <div>
       ${cart.map(i=>{const p=getP(i.id);const o=[i.opts.vg&&i.opts.vlabel?i.opts.vg+': '+i.opts.vlabel:'',i.opts.size,i.opts.color].filter(Boolean).join(' · ');return `
       <div class="citem">
-        <div class="mini" style="${p.gradCss}">${p.img?`<img src="${esc(normalizeImageUrl(p.img))}" alt="${esc(prodName(p))}" onerror="this.remove()">`:p.e}</div>
+        <div class="mini" style="${p.gradCss}">${p.img?`<img src="${esc(normalizeImageUrl(p.img))}" alt="${esc(prodName(p))}" onerror="imgOnErr(this)">`:p.e}</div>
         <div>
           <a class="cname" href="#/product/${p.id}" style="display:block">${esc(prodName(p))}</a>
           ${o?`<div style="font-size:13px;color:var(--muted)">${esc(o)}</div>`:''}
@@ -2529,6 +2610,9 @@ function afterRender(){
   legalRender();
   legalNotice();
   refreshImgsBoxes();
+  resolveImages();
+  const _pinn=document.getElementById('prInn');
+  if(_pinn&&!_pinn._innBound){ _pinn._innBound=1; _pinn.addEventListener('input',()=>innAutoSearch(_pinn)); }
   if(isAdmin()&&editMode) armEditables(true);
 }
 function updateAdminBar(){
@@ -2588,7 +2672,7 @@ function prodFieldsHTML(d,isNew){
     <div><label class="fl">Размеры (через запятую, для одежды)</label><input class="pf-sizes" value="${esc((d.sizes||[]).join(', '))}"></div>
     <div><label class="fl">Фотографии — URL по одному в строке (первая строка — главное фото; кнопкой ★ можно назначить главное)</label><textarea class="pf-imgs" rows="2" placeholder="https://…" onchange="syncImgsTextarea(this.closest('.pf'),'${d.id}')">${esc(imgsOf(d).join('\n'))}</textarea>
       <div class="imgsbox pf-imgsbox" data-pid="${d.id}"></div>
-      <div style="color:var(--muted);font-size:12.5px;margin-top:4px">Поддерживаются прямые ссылки на фото и публичные ссылки Яндекс Диска (disk.yandex.ru / yadi.sk)</div>
+      <div style="color:var(--muted);font-size:12.5px;margin-top:4px">Поддерживаются прямые ссылки на фото и публичные ссылки Яндекс Диска (disk.yandex.ru, disk.360.yandex.ru, yadi.sk)</div>
       <label class="btn btn-ghost btn-sm uplbtn" style="margin-top:6px">📷 Загрузить с компьютера<input type="file" accept="image/*" multiple class="pf-imgfiles" onchange="addFilesImgs(this,'${d.id}')" style="display:none"></label></div>
     <div class="frow">
       <div><label class="fl">${T('Артикул (SKU)')}</label><input class="pf-article" value="${esc(d.article||'')}"></div>
@@ -3108,9 +3192,14 @@ function authRegBlock(){
         <div class="frow">
           <div class="field"><label class="fl" for="rLegal">${T('Форма деятельности')}</label>
             <select id="rLegal"><option value="ИП">${T('ИП')}</option><option value="ООО">${T('ООО')}</option></select></div>
-          <div class="field"><label class="fl" for="rInn">${T('ИНН (10 или 12 цифр)')}</label><input id="rInn" inputmode="numeric" placeholder="5040180567"><div class="err">${T('Введите ИНН: 10 цифр для ООО или 12 для ИП')}</div></div>
+          <div class="field"><label class="fl" for="rInn">${T('ИНН (10 или 12 цифр)')}</label>
+            <div style="display:flex;gap:8px"><input id="rInn" inputmode="numeric" style="min-width:0" placeholder="5040180567"><button type="button" id="rInnBtn" class="btn btn-ghost btn-sm" style="white-space:nowrap" onclick="innLookupFlow('reg')">🔍 ${T('Найти по ИНН')}</button></div><div class="err">${T('Введите ИНН: 10 цифр для ООО или 12 для ИП')}</div></div>
         </div>
         <div class="field"><label class="fl" for="rCompany">${T('Название компании')}</label><input id="rCompany" placeholder="${T('ИП Иванов / ООО «Ромашка»')}"><div class="err">${T('Укажите название компании')}</div></div>
+        <div class="frow">
+          <div class="field"><label class="fl" for="rOgrn">${T('ОГРН / ОГРНИП')}</label><input id="rOgrn" inputmode="numeric" placeholder="1225000087366"><div class="err">${T('ОГРН — 13 цифр, ОГРНИП — 15 цифр')}</div></div>
+          <div class="field"><label class="fl" for="rAddr">${T('Юридический адрес')}</label><input id="rAddr" placeholder="${T('г. Москва, ул. Ленина, 1, офис 10')}"></div>
+        </div>
       </div>
       <label class="check"><input type="checkbox" id="rAgree"><span>${T('Я согласен на обработку персональных данных в соответствии с Федеральным законом № 152-ФЗ и')} <a href="#/privacy" style="text-decoration:underline">${T('Политикой конфиденциальности')}</a></span></label>
       <div class="err" id="regAgreeErr">${T('Необходимо дать согласие на обработку персональных данных')}</div>
@@ -3149,6 +3238,8 @@ function bindAuthNew(){
       const se=document.getElementById('sellerExtra');
       if(se) se.style.display=r.value==='seller'?'':'none';
     }));
+    const ri=document.getElementById('rInn');
+    if(ri) ri.addEventListener('input',()=>innAutoSearch(ri));
     rf.addEventListener('submit',e=>{
       e.preventDefault();
       const name=document.getElementById('rName').value.trim(),
@@ -3161,11 +3252,13 @@ function bindAuthNew(){
       let ok=true;
       const mark=(id,good)=>{ const el=document.getElementById(id); if(!el) return; el.closest('.field').classList.toggle('bad',!good); if(!good) ok=false; };
       mark('rName',!!name); mark('rEmail',/\S+@\S+\.\S+/.test(em)); mark('rPass',pw.length>=6); mark('rPass2',pw===pw2&&!!pw2);
-      let legal='',company='',inn='';
+      let legal='',company='',inn='',ogrn='',addr='';
       if(role==='seller'){
         legal=(document.getElementById('rLegal')||{value:'ИП'}).value;
         company=(document.getElementById('rCompany')||{value:''}).value.trim();
         inn=(document.getElementById('rInn')||{value:''}).value.trim();
+        ogrn=(document.getElementById('rOgrn')||{value:''}).value.replace(/\D/g,'');
+        addr=(document.getElementById('rAddr')||{value:''}).value.trim();
         mark('rCompany',!!company);
         mark('rInn',/^\d{10}(|\d{2})$/.test(inn));
       }
@@ -3173,7 +3266,7 @@ function bindAuthNew(){
       if(!ag.checked) ok=false;
       if(!ok) return;
       if(!sb||!sb.auth){ toast(T('Supabase недоступен — регистрация временно невозможна')); return; }
-      sbSignUp(em,pw,name,role,role==='seller'?{legal:legal,company:company,inn:inn}:null).then(data=>{
+      sbSignUp(em,pw,name,role,role==='seller'?{legal:legal,company:company,inn:inn,ogrn:ogrn,addr:addr,phone:ph}:null).then(data=>{
         if(!data||!data.session){
           toast(T('Проверьте e-mail: подтвердите регистрацию по ссылке из письма, затем войдите'));
           AUTH_VIEW='login'; route(); return;
@@ -3266,7 +3359,7 @@ function spForm(p,isNew){
     </div>
     <div><label class="fl">Фотографии — URL по одному в строке (первая строка — главное фото; кнопкой ★ можно назначить главное)</label><textarea class="sp-imgs" rows="2" placeholder="https://…" onchange="syncImgsTextarea(this.closest('.pf'),'${p.id}')">${esc(imgs.join('\n'))}</textarea>
       <div class="imgsbox sp-imgsbox" data-pid="${p.id}"></div>
-      <div style="color:var(--muted);font-size:12.5px;margin-top:4px">Поддерживаются прямые ссылки на фото и публичные ссылки Яндекс Диска (disk.yandex.ru / yadi.sk)</div>
+      <div style="color:var(--muted);font-size:12.5px;margin-top:4px">Поддерживаются прямые ссылки на фото и публичные ссылки Яндекс Диска (disk.yandex.ru, disk.360.yandex.ru, yadi.sk)</div>
       <label class="btn btn-ghost btn-sm uplbtn" style="margin-top:6px">📷 Загрузить с компьютера<input type="file" accept="image/*" multiple class="sp-imgfiles" onchange="addFilesImgs(this,'${p.id}')" style="display:none"></label></div>
     <div class="frow">
       <div><label class="fl">${T('Артикул (SKU)')}</label><input class="sp-article" value="${esc(p.article||'')}"></div>
@@ -3293,7 +3386,7 @@ function spForm(p,isNew){
 /* ---------- Ссылки на фото: публичные ссылки Яндекс Диска -> прямые ---------- */
 function isYaDiskUrl(u){
   const v=String(u||'');
-  return /^https?:\/\/(disk\.yandex\.[a-z]+|yadi\.sk)\//i.test(v)||/disk\.yandex\./i.test(v);
+  return /^https?:\/\/(disk\.360\.yandex\.[a-z]+|disk\.yandex\.[a-z]+|yadi\.sk)\//i.test(v)||/disk\.yandex\.|disk\.360\.yandex\./i.test(v);
 }
 const YA_PROXY='https://getfile.dokpub.com/yandex/get/';
 function normalizeImageUrl(u){
@@ -3307,29 +3400,84 @@ function yaDiskSourceUrl(u){
   if(v.indexOf(YA_PROXY)===0) return v.slice(YA_PROXY.length);
   return isYaDiskUrl(v)?v:null;
 }
-function resolveYaDisk(src,cb){
-  const proxy=YA_PROXY+src;
-  let done=false; const fin=x=>{ if(done) return; done=true; cb(x||proxy); };
+/* resolveImageUrl: прямая ссылка на фото Яндекс Диска по публичному API.
+   Домены: disk.360.yandex.ru, disk.yandex.ru, yadi.sk. Результат кэшируется
+   в sessionStorage; при сбое API — обратный прокси-fallback. */
+const YD_CACHE_PREFIX='lva_yd_';
+async function resolveImageUrl(url){
+  const v=String(url||'').trim();
+  if(!v||v.indexOf('data:')===0) return v;
+  const src=yaDiskSourceUrl(v)||(isYaDiskUrl(v)?v:null);
+  if(!src) return v;
+  try{ const c=sessionStorage.getItem(YD_CACHE_PREFIX+src); if(c) return c; }catch(e){}
+  let out=null;
   try{
-    fetch('https://cloud-api.yandex.net/v1/disk/public/resources?public_key='+encodeURIComponent(src))
-      .then(r=>{ if(!r.ok) throw new Error('http '+r.status); return r.json(); })
-      .then(d=>{
-        let f=d&&d.file;
-        if(!f&&d&&Array.isArray(d.sizes)&&d.sizes.length){ const urls=d.sizes.filter(z=>z&&z.url); if(urls.length) f=urls[urls.length-1].url; }
-        if(!f&&d&&d.preview) f=d.preview;
-        fin(f);
-      })
-      .catch(()=>fin(proxy));
-  }catch(e){ fin(proxy); }
+    const r=await fetch('https://cloud-api.yandex.net/v1/disk/public/resources?public_key='+encodeURIComponent(src));
+    if(r.ok){
+      const d=await r.json();
+      if(d&&d.file) out=d.file;
+      if(!out&&d&&Array.isArray(d.sizes)&&d.sizes.length){
+        let best=null,bs=-1;
+        d.sizes.forEach(z=>{ if(z&&z.url){ const sq=(+z.width||0)*(+z.height||0); if(sq>bs){ bs=sq; best=z; } } });
+        if(best) out=best.url||null;
+      }
+      if(!out&&d&&d.preview) out=d.preview;
+    }
+  }catch(e){}
+  if(!out) out=YA_PROXY+src;
+  try{ sessionStorage.setItem(YD_CACHE_PREFIX+src,out); }catch(e){}
+  return out;
+}
+function resolveYaDisk(src,cb){
+  let done=false; const fin=x=>{ if(done) return; done=true; cb(x||YA_PROXY+src); };
+  try{
+    resolveImageUrl(src).then(u=>fin(u)).catch(()=>fin(null));
+  }catch(e){ fin(null); }
+}
+/* Прогон всех <img> со ссылками Яндекс Диска: src меняется на прямую ссылку */
+async function resolveImages(root){
+  const imgs=(root||document).querySelectorAll('img');
+  imgs.forEach(img=>{
+    if(img.dataset.ydDone==='1') return;
+    const s0=img.getAttribute('src')||'';
+    const src=yaDiskSourceUrl(s0)||(isYaDiskUrl(s0)?s0:null);
+    if(!src) return;
+    img.dataset.ydDone='1';
+    resolveImageUrl(src).then(u=>{ if(u&&u!==s0&&document.contains(img)) img.src=u; });
+  });
+}
+/* Ошибка загрузки: для фото Диска — попытка прямой ссылки/прокси, иначе прежнее поведение */
+function imgOnErr(el,mode){
+  if(!el) return;
+  const src=el.getAttribute('src')||'';
+  const src0=yaDiskSourceUrl(src)||(isYaDiskUrl(src)?src:null);
+  if(src0&&src!==YA_PROXY+src0){ el.src=YA_PROXY+src0; return; }
+  if(src0&&el.dataset.ydResolved!=='1'){
+    el.dataset.ydResolved='1';
+    resolveImageUrl(src0).then(u=>{
+      if(!u||u===src||!document.contains(el)){
+        if(mode==='fade') el.style.opacity=0;
+        else if(mode==='cls') el.classList.add('broken');
+        else el.remove();
+        return;
+      }
+      el.src=u;
+    });
+    return;
+  }
+  if(mode==='fade'){ el.style.opacity=0; return; }
+  if(mode==='cls'){ el.classList.add('broken'); return; }
+  el.remove();
 }
 function rawImgsOf(p){ const a=(p&&p.imgs&&p.imgs.length?p.imgs:(p&&p.img?[p.img]:[])).filter(Boolean); return a; }
 function imgsOf(p){ return rawImgsOf(p).map(normalizeImageUrl); }
 let FORM_IMGS={};
 function imgsBoxHTML(pid,arr){
-  return arr.length?arr.map((u,i)=>`<div class="imgchip ${i===0?'main':''}"><img src="${esc(u)}" alt="" onerror="this.classList.add('broken')"><span class="imgbtns"><button class="btn btn-ghost btn-xs" title="Сделать главным" onclick="mainImg('${pid}',${i})">★</button><button class="btn btn-ghost btn-xs" title="Удалить" onclick="rmImg('${pid}',${i})">✕</button></span>${i===0?'<span class="mainlbl">главное</span>':''}</div>`).join(''):'<span style="color:var(--muted);font-size:13px">Фото нет — на витрине будет эмодзи-превью</span>';
+  return arr.length?arr.map((u,i)=>`<div class="imgchip ${i===0?'main':''}"><img src="${esc(u)}" alt="" onerror="imgOnErr(this,'cls')""><span class="imgbtns"><button class="btn btn-ghost btn-xs" title="Сделать главным" onclick="mainImg('${pid}',${i})">★</button><button class="btn btn-ghost btn-xs" title="Удалить" onclick="rmImg('${pid}',${i})">✕</button></span>${i===0?'<span class="mainlbl">главное</span>':''}</div>`).join(''):'<span style="color:var(--muted);font-size:13px">Фото нет — на витрине будет эмодзи-превью</span>';
 }
 function refreshImgsBoxes(){
   document.querySelectorAll('.imgsbox[data-pid]').forEach(b=>{ b.innerHTML=imgsBoxHTML(b.dataset.pid,FORM_IMGS[b.dataset.pid]||[]); });
+  resolveImages();
 }
 function rmImg(pid,i){ const a=FORM_IMGS[pid]||[]; a.splice(i,1); FORM_IMGS[pid]=a; refreshImgsBoxes(); }
 function mainImg(pid,i){ const a=FORM_IMGS[pid]||[]; if(!a[i]) return; const x=a.splice(i,1)[0]; a.unshift(x); FORM_IMGS[pid]=a; refreshImgsBoxes(); }
@@ -3610,7 +3758,7 @@ function profileBody(u,pr){
       <select id="prLegal"><option value="ooo" ${d.legal==='ooo'?'selected':''}>ООО — юридическое лицо</option><option value="ip" ${d.legal==='ip'?'selected':''}>ИП — индивидуальный предприниматель</option><option value="self" ${self?'selected':''}>Самозанятый (НПД)</option></select></div>
     <div class="field"><label class="fl" for="prEntity">Наименование юрлица / ФИО</label><input id="prEntity" value="${esc(d.entity||'')}" placeholder="ООО «Ромашка» или Иванов Иван Иванович"><div class="err">Укажите наименование или ФИО</div></div>
     <div class="frow">
-      <div class="field"><label class="fl" for="prInn">ИНН (10 цифр для ООО, 12 — для ИП и самозанятого)</label><input id="prInn" inputmode="numeric" value="${esc(d.inn||'')}" placeholder="7701234567"><div class="err">ИНН — 10 или 12 цифр</div></div>
+      <div class="field"><label class="fl" for="prInn">ИНН (10 цифр для ООО, 12 — для ИП и самозанятого)</label><div style="display:flex;gap:8px"><input id="prInn" inputmode="numeric" style="min-width:0" value="${esc(d.inn||'')}" placeholder="7701234567"><button type="button" id="prInnBtn" class="btn btn-ghost btn-sm" style="white-space:nowrap" onclick="innLookupFlow('profile')">🔍 Найти по ИНН</button></div><div class="err">ИНН — 10 или 12 цифр</div></div>
       <div class="field"><label class="fl" for="prOgrn">${self?'ОГРНИП (для самозанятого не требуется)':'ОГРН — 13 цифр / ОГРНИП — 15 цифр'}</label><input id="prOgrn" inputmode="numeric" value="${esc(d.ogrn||'')}" ${self?'disabled placeholder="не требуется"':''}><div class="err">ОГРН — 13 цифр, ОГРНИП — 15 цифр</div></div>
     </div>
     <div class="field"><label class="fl" for="prAddr">Юридический адрес</label><input id="prAddr" value="${esc(d.addr||'')}" placeholder="г. Москва, ул. Ленина, 1, офис 10"><div class="err">Укажите юридический адрес</div></div>
@@ -3796,6 +3944,7 @@ function renderAdmin(){
   if(PERMS[tab]&&!hasPerm(u,PERMS[tab])){
     body=`<div class="okbox" style="max-width:640px;background:var(--bg2);border-color:var(--line)"><div class="big">🔒</div><p>Этот раздел недоступен для вашей роли. Обратитесь к Super Admin — право «${RIGHTS[PERMS[tab]]}» можно выдать во вкладке «Администраторы и модераторы».</p></div>`;
   } else if(tab==='profiles'){
+    if(!window.__sbProfRefresh){ window.__sbProfRefresh=true; cloudProfiles().then(()=>{ window.__sbProfRefresh=false; route(); }).catch(()=>{ window.__sbProfRefresh=false; }); }
     const pend=pendingSellers();
     body=`<div class="adm-note" style="font-size:13.5px;color:var(--muted);margin-bottom:12px">Заявки продавцов: первичная регистрация юрлица и изменения реквизитов. До одобрения первичной регистрации товары продавцу заблокированы; при изменениях на витрине действуют прежние данные.</div>
     ${pend.length?pend.map(x=>{const pr=sellerProfileOf(x);return `<div class="catrow"><div class="cathead"><b>${esc(x.name)}</b><span class="cnt">${esc(x.email)}</span><span class="cnt">${pr.status==='pending'?'Новая регистрация':'Изменение профиля'}</span></div>
@@ -4173,6 +4322,70 @@ function sbUidFor(localId){
   return m[localId];
 }
 function sbLocalRole(role){ return role==='super_admin'?'admin':(role||'buyer'); }
+/* ---- Реквизиты продавца: маппинг таблицы profiles <-> локальная модель ---- */
+function sbSellerColsFromLocal(o){
+  return {
+    legal_form:SB_LEGAL_REV[o.legal]||'ООО',
+    legal_type:SB_LEGAL_REV[o.legal]||'ООО',
+    company_name:o.entity||'',
+    inn:o.inn||'',
+    ogrn:o.ogrn||'',
+    legal_address:o.addr||'',
+    phone:o.phone||'',
+    contact_email:o.email||'',
+    bank_account:o.rs||'',
+    bik:o.bik||''
+  };
+}
+function sellerColsPending(o){ const c=sbSellerColsFromLocal(o); delete c.legal_type; return c; }
+function sellerProfileFromSbRow(r,email){
+  const em=email||r.email||'';
+  const rawL=r.legal_form||r.legal_type||'';
+  const pr={
+    legal:SB_LEGAL[rawL]||rawL||'ooo', entity:r.company_name||'', inn:r.inn||'', ogrn:r.ogrn||'',
+    addr:r.legal_address||'', phone:r.phone||'', email:(r.contact_email||em),
+    rs:r.bank_account||'', bik:r.bik||'',
+    status:r.seller_status||((r.is_verified||r.verified)?'approved':'pending')
+  };
+  const pp=parsePendingProfile(r.pending_profile);
+  if(pp) pr.pendingData=pp;
+  return pr;
+}
+function parsePendingProfile(pp){
+  if(!pp||typeof pp!=='object'||Array.isArray(pp)) return null;
+  const s=k=>{ const v=pp[k]; return (v===undefined||v===null)?'':String(v); };
+  const o={
+    legal:SB_LEGAL[(s('legal_form')||s('legal_type')||s('legal'))]||'ooo',
+    entity:s('company_name')||s('entity'),
+    inn:s('inn'), ogrn:s('ogrn'),
+    addr:s('legal_address')||s('addr'),
+    phone:s('phone'),
+    email:s('contact_email')||s('email'),
+    rs:s('bank_account')||s('rs'),
+    bik:s('bik')
+  };
+  if(!o.inn&&!o.entity) return null;
+  return o;
+}
+/* Обновление profiles с автоочисткой колонок, которых нет в таблице (PGRST204 и т.п.) */
+async function sbUpdateProfileFlexible(uid,payload){
+  if(!sb||!SB_PROFILE) return null;
+  const own=SB_PROFILE.id===uid, adm=SB_PROFILE.sbRole==='super_admin';
+  if(!own&&!adm) return null;
+  let p=Object.assign({},payload), lastErr=null;
+  for(let i=0;i<24;i++){
+    let err=null;
+    try{ const r=await sb.from('profiles').update(p).eq('id',uid); err=(r&&r.error)?r.error:null; }
+    catch(e){ err=e; }
+    if(!err) return null;
+    lastErr=err;
+    const msg=String((err&&err.message)||err||'');
+    const m=msg.match(/'([^']+)' column/)||msg.match(/profiles\.([a-z_]+) does not exist/i);
+    if(m&&p[m[1]]!==undefined){ delete p[m[1]]; continue; }
+    return err;
+  }
+  return lastErr;
+}
 function mapSbProfile(row,userEmail){
   const em=userEmail||row.email||'';
   const u={
@@ -4187,9 +4400,7 @@ function mapSbProfile(row,userEmail){
   if(row.role==='super_admin') u.super=true;
   if(row.role==='moderator') u.permissions=['profiles','goods','orders'];
   if(row.role==='seller'||row.company_name||row.inn){
-    u.sellerProfile={ legal:SB_LEGAL[row.legal_type]||'ooo', entity:row.company_name||'',
-      inn:row.inn||'', ogrn:row.ogrn||'', addr:'', phone:'', email:em, rs:'', bik:'',
-      status:row.is_verified?'approved':'pending' };
+    u.sellerProfile=sellerProfileFromSbRow(row,em);
   }
   try{ u.buyerInfo=JSON.parse(localStorage.getItem('lva_buyer_'+row.id)||'null')||null; }catch(e){ u.buyerInfo=null; }
   if(u.buyerInfo){
@@ -4214,8 +4425,15 @@ async function sbLoadProfile(user){
       if(draft&&draft.role==='seller'){
         ins.role='seller';
         if(draft.legal_type) ins.legal_type=draft.legal_type;
+        if(draft.legal_form) ins.legal_form=draft.legal_form;
         if(draft.company_name) ins.company_name=draft.company_name;
         if(draft.inn) ins.inn=draft.inn;
+        if(draft.ogrn) ins.ogrn=draft.ogrn;
+        if(draft.legal_address) ins.legal_address=draft.legal_address;
+        if(draft.phone) ins.phone=draft.phone;
+        if(user&&user.email) ins.contact_email=user.email;
+        ins.seller_status='pending';
+        ins.pending_profile=draft.pending_profile||sellerColsPending({legal:SB_LEGAL[draft.legal_type]||'ИП',entity:draft.company_name||'',inn:draft.inn||'',ogrn:draft.ogrn||'',addr:draft.legal_address||'',phone:draft.phone||'',email:(user&&user.email)||'',rs:'',bik:''});
       }
       try{
         const r2=await sb.from('profiles').upsert(ins).select().maybeSingle();
@@ -4246,7 +4464,7 @@ async function cloudProfiles(){
     if(r.role==='moderator') u.permissions=['profiles','goods','orders'];
     u.verified=!!r.is_verified;
     if(u.role==='seller'||r.company_name||r.inn){
-      u.sellerProfile=Object.assign({},u.sellerProfile||{},{ legal:SB_LEGAL[r.legal_type]||'ooo', entity:r.company_name||'', inn:r.inn||'', ogrn:r.ogrn||'', status:r.is_verified?'approved':'pending' });
+      u.sellerProfile=Object.assign({},u.sellerProfile||{},sellerProfileFromSbRow(r,u.email||r.email||''));
     }
   });
   saveUsers();
@@ -4375,9 +4593,17 @@ async function sbSignUp(email,pass,name,role,extra){
   if(uid){
     const row={ id:uid, email:email, full_name:name||'', role:role||'buyer', is_verified:false };
     if(role==='seller'&&extra){
-      if(extra.legal) row.legal_type=extra.legal;
+      const o={ legal:(SB_LEGAL[extra.legal]||extra.legal)||'', entity:extra.company||'', inn:extra.inn||'', ogrn:extra.ogrn||'',
+        addr:extra.addr||'', phone:extra.phone||'', email:email||'', rs:'', bik:'' };
+      if(extra.legal){ row.legal_type=extra.legal; row.legal_form=extra.legal; }
       if(extra.company) row.company_name=extra.company;
       if(extra.inn) row.inn=extra.inn;
+      if(extra.ogrn) row.ogrn=extra.ogrn;
+      if(extra.addr) row.legal_address=extra.addr;
+      if(extra.phone) row.phone=extra.phone;
+      if(email) row.contact_email=email;
+      row.seller_status='pending';
+      row.pending_profile=sellerColsPending(o);
     }
     try{
       const {error:err2}=await sb.from('profiles').upsert(row);
@@ -4388,7 +4614,7 @@ async function sbSignUp(email,pass,name,role,extra){
     try{
       if(data.session){ localStorage.removeItem('lva_reg_draft'); }
       else if(role==='seller'){
-        localStorage.setItem('lva_reg_draft',JSON.stringify({role:'seller',legal_type:(extra&&extra.legal)||'',company_name:(extra&&extra.company)||'',inn:(extra&&extra.inn)||''}));
+        localStorage.setItem('lva_reg_draft',JSON.stringify({role:'seller',legal_type:(extra&&extra.legal)||'',legal_form:(extra&&extra.legal)||'',company_name:(extra&&extra.company)||'',inn:(extra&&extra.inn)||'',ogrn:(extra&&extra.ogrn)||'',legal_address:(extra&&extra.addr)||'',phone:(extra&&extra.phone)||'',contact_email:email||'',seller_status:'pending',pending_profile:sellerColsPending({legal:(extra&&extra.legal)?(SB_LEGAL[extra.legal]||extra.legal):'',entity:(extra&&extra.company)||'',inn:(extra&&extra.inn)||'',ogrn:(extra&&extra.ogrn)||'',addr:(extra&&extra.addr)||'',phone:(extra&&extra.phone)||'',email:email||'',rs:'',bik:''})}));
       } else { localStorage.removeItem('lva_reg_draft'); }
     }catch(e){}
     if(data.session) await sbLoadProfile(data.user);
