@@ -1981,7 +1981,7 @@ function cardHTML(p){
   const out=availableQty(p)<=0;
   return `<div class="card">
     <div class="ph ${p.gradCss.replace('background:','bg')}" style="${p.gradCss}">
-      ${p.img?`${p.e}<img class="phimg" src="${esc(normalizeImageUrl(p.img))}" alt="${esc(prodName(p))}" loading="lazy" onerror="imgOnErr(this)">`:p.e}
+      ${p.img?`${p.e}<img class="phimg" src="${esc(normalizeImageUrl(p.img))}" alt="${esc(prodName(p))}" loading="lazy" referrerpolicy="no-referrer" onerror="imgOnErr(this)">`:p.e}
       <button class="favbtn ${isFav(p.id)?'on':''}" onclick="toggleFav('${p.id}')" title="В избранное">${isFav(p.id)?'♥':'♡'}</button>
       ${p.tag?`<span class="tag${p.tag==='new'?' new':''}">${p.tag==='sale'?'−'+Math.round((1-p.price/p.old)*100)+'%':p.tag==='hit'?'ХИТ':'NEW'}</span>`:''}
       ${out?'<span class="tag">Закончился</span>':''}
@@ -2150,10 +2150,10 @@ function renderProduct(id){
   </div>
   <div class="wrap pd">
     <div><div class="pdph" style="${p.gradCss}" id="pdGallery" data-pid="${p.id}" data-idx="0">${ims.length?`
-      <div class="pdtrack" id="pdTrack">${ims.map(u=>`<img class="pdphimg" src="${esc(u)}" alt="${esc(prodName(p))}" loading="lazy" draggable="false" onerror="imgOnErr(this,'fade')">`).join('')}</div>
+      <div class="pdtrack" id="pdTrack">${ims.map(u=>`<img class="pdphimg" src="${esc(u)}" alt="${esc(prodName(p))}" loading="lazy" referrerpolicy="no-referrer" draggable="false" onerror="imgOnErr(this,'fade')">`).join('')}</div>
       ${ims.length>1?`<button class="pnav prev" type="button" aria-label="Предыдущее фото" onclick="galGo(-1)">‹</button><button class="pnav next" type="button" aria-label="Следующее фото" onclick="galGo(1)">›</button><div class="pddots">${ims.map((_,i)=>`<button class="pdot ${i===0?'on':''}" type="button" onclick="galSet(${i})"></button>`).join('')}</div><div class="pdcounter" id="pdCounter">1 / ${ims.length}</div>`:''}`:p.e}
       <button class="favbtn ${isFav(p.id)?'on':''}" style="font-size:22px;width:44px;height:44px" onclick="toggleFav('${p.id}')">${isFav(p.id)?'♥':'♡'}</button></div>
-      ${ims.length>1?`<div class="pdthumbs">${ims.map((u,i)=>`<img class="pdthumb ${i===0?'on':''}" src="${esc(u)}" alt="" loading="lazy" onerror="imgOnErr(this)" onclick="galSet(${i})">`).join('')}</div>`:''}</div>
+      ${ims.length>1?`<div class="pdthumbs">${ims.map((u,i)=>`<img class="pdthumb ${i===0?'on':''}" src="${esc(u)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="imgOnErr(this)" onclick="galSet(${i})">`).join('')}</div>`:''}</div>
     <div>
       <div class="ccat">${catLabel(p)} · ${esc(p.brand)}</div>
       <h1>${esc(prodName(p))}</h1>
@@ -2290,7 +2290,7 @@ function renderCart(){
     <div>
       ${cart.map(i=>{const p=getP(i.id);const o=[i.opts.vg&&i.opts.vlabel?i.opts.vg+': '+i.opts.vlabel:'',i.opts.size,i.opts.color].filter(Boolean).join(' · ');return `
       <div class="citem">
-        <div class="mini" style="${p.gradCss}">${p.img?`<img src="${esc(normalizeImageUrl(p.img))}" alt="${esc(prodName(p))}" onerror="imgOnErr(this)">`:p.e}</div>
+        <div class="mini" style="${p.gradCss}">${p.img?`<img src="${esc(normalizeImageUrl(p.img))}" alt="${esc(prodName(p))}" referrerpolicy="no-referrer" onerror="imgOnErr(this)">`:p.e}</div>
         <div>
           <a class="cname" href="#/product/${p.id}" style="display:block">${esc(prodName(p))}</a>
           ${o?`<div style="font-size:13px;color:var(--muted)">${esc(o)}</div>`:''}
@@ -3478,16 +3478,16 @@ async function resolveImageUrl(url){
   try{ const c=sessionStorage.getItem(YD_CACHE_PREFIX+src); if(c) return c; }catch(e){}
   let out=null;
   try{
-    const r=await fetch('https://cloud-api.yandex.net/v1/disk/public/resources?public_key='+encodeURIComponent(src));
+    const r=await fetch('https://cloud-api.yandex.net/v1/disk/public/resources?public_key='+encodeURIComponent(src)+'&preview_size=XXL&preview_crop=false');
     if(r.ok){
       const d=await r.json();
-      if(d&&d.file) out=d.file;
+      if(d&&d.preview) out=d.preview;
       if(!out&&d&&Array.isArray(d.sizes)&&d.sizes.length){
-        let best=null,bs=-1;
-        d.sizes.forEach(z=>{ if(z&&z.url){ const sq=(+z.width||0)*(+z.height||0); if(sq>bs){ bs=sq; best=z; } } });
-        if(best) out=best.url||null;
+        let xxl=null,xl=null,best=null,bs=-1;
+        d.sizes.forEach(z=>{ if(z&&z.url){ const nm=String(z.name||'').toUpperCase(); if(nm==='XXL'&&!xxl) xxl=z; if(nm==='XL'&&!xl) xl=z; const sq=(+z.width||0)*(+z.height||0); if(sq>bs){ bs=sq; best=z; } } });
+        const pk=xxl||xl||best; if(pk) out=pk.url||null;
       }
-      if(!out&&d&&d.preview) out=d.preview;
+      if(!out&&d&&d.file) out=d.file;
     }
   }catch(e){}
   if(!out) out=YA_PROXY+src;
@@ -3509,6 +3509,7 @@ async function resolveImages(root){
     const src=yaDiskSourceUrl(s0)||(isYaDiskUrl(s0)?s0:null);
     if(!src) return;
     img.dataset.ydDone='1';
+    img.referrerPolicy='no-referrer';
     resolveImageUrl(src).then(u=>{ if(u&&u!==s0&&document.contains(img)) img.src=u; });
   });
 }
@@ -3539,7 +3540,7 @@ function rawImgsOf(p){ const a=(p&&p.imgs&&p.imgs.length?p.imgs:(p&&p.img?[p.img
 function imgsOf(p){ return rawImgsOf(p).map(normalizeImageUrl); }
 let FORM_IMGS={};
 function imgsBoxHTML(pid,arr){
-  return arr.length?arr.map((u,i)=>`<div class="imgchip ${i===0?'main':''}"><img src="${esc(u)}" alt="" onerror="imgOnErr(this,'cls')""><span class="imgbtns"><button class="btn btn-ghost btn-xs" title="Сделать главным" onclick="mainImg('${pid}',${i})">★</button><button class="btn btn-ghost btn-xs" title="Удалить" onclick="rmImg('${pid}',${i})">✕</button></span>${i===0?'<span class="mainlbl">главное</span>':''}</div>`).join(''):'<span style="color:var(--muted);font-size:13px">Фото нет — на витрине будет эмодзи-превью</span>';
+  return arr.length?arr.map((u,i)=>`<div class="imgchip ${i===0?'main':''}"><img src="${esc(u)}" alt="" referrerpolicy="no-referrer" onerror="imgOnErr(this,'cls')""><span class="imgbtns"><button class="btn btn-ghost btn-xs" title="Сделать главным" onclick="mainImg('${pid}',${i})">★</button><button class="btn btn-ghost btn-xs" title="Удалить" onclick="rmImg('${pid}',${i})">✕</button></span>${i===0?'<span class="mainlbl">главное</span>':''}</div>`).join(''):'<span style="color:var(--muted);font-size:13px">Фото нет — на витрине будет эмодзи-превью</span>';
 }
 function refreshImgsBoxes(){
   document.querySelectorAll('.imgsbox[data-pid]').forEach(b=>{ b.innerHTML=imgsBoxHTML(b.dataset.pid,FORM_IMGS[b.dataset.pid]||[]); });
@@ -4050,7 +4051,7 @@ function renderAdmin(){
     body=`<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px"><h3 style="margin:0">Товары платформы (${P.length})</h3><button class="btn btn-primary btn-sm" onclick="openPmod(null)">＋ Добавить товар</button></div>
     ${excelBlockHTML()}
     <div style="overflow-x:auto"><table class="adm-table"><tr><th>Товар</th><th>Продавец</th><th>Цена</th><th>Остаток</th><th>Статус</th><th>Действия</th></tr>
-    ${P.map(p=>`<tr><td>${p.img?`<img src="${esc(normalizeImageUrl(p.img))}" style="width:34px;height:34px;object-fit:cover;border-radius:8px;vertical-align:middle;margin-right:6px">`:''}<b>${esc(p.name)}</b><br><span style="color:var(--muted)">${esc(catLabel(p))}</span></td><td>${esc(sellerLabel(p.sellerId))}</td><td>${fmt(p.price)}</td><td style="white-space:nowrap">FBS: ${fbsQty(p)===null?'—':fbsQty(p)} | RTS: ${rtsAvailable(p)||0}</td>
+    ${P.map(p=>`<tr><td>${p.img?`<img src="${esc(normalizeImageUrl(p.img))}" referrerpolicy="no-referrer" style="width:34px;height:34px;object-fit:cover;border-radius:8px;vertical-align:middle;margin-right:6px">`:''}<b>${esc(p.name)}</b><br><span style="color:var(--muted)">${esc(catLabel(p))}</span></td><td>${esc(sellerLabel(p.sellerId))}</td><td>${fmt(p.price)}</td><td style="white-space:nowrap">FBS: ${fbsQty(p)===null?'—':fbsQty(p)} | RTS: ${rtsAvailable(p)||0}</td>
       <td>${p.hidden?'<span style="color:var(--danger)">Скрыт</span>':p.approved===false?'<span style="color:var(--warn)">На модерации</span>':'Активен'}</td>
       <td style="white-space:nowrap"><button class="btn btn-ghost btn-sm" onclick="openPmod('${p.id}')">Редактировать</button> <button class="btn btn-ghost btn-sm" onclick="modHide('${p.id}')">${p.hidden?'Показать':'Скрыть'}</button>${p.sellerId?` <button class="btn btn-ghost btn-sm" onclick="modApprove('${p.id}')">Одобрить</button> <button class="btn btn-ghost btn-sm" style="color:var(--danger);border-color:var(--danger)" onclick="modDelete('${p.id}')">Удалить</button>`:''}</td></tr>`).join('')}
     </table></div>`;
