@@ -3189,12 +3189,10 @@ function authRegBlock(){
         </div>
       </div>
       <div id="sellerExtra" style="display:none">
-        <div class="frow">
-          <div class="field"><label class="fl" for="rLegal">${T('Форма деятельности')}</label>
+        <div class="field"><label class="fl" for="rLegal">${T('Форма деятельности')}</label>
             <select id="rLegal"><option value="ИП">${T('ИП')}</option><option value="ООО">${T('ООО')}</option></select></div>
-          <div class="field"><label class="fl" for="rInn">${T('ИНН (10 или 12 цифр)')}</label>
-            <div style="display:flex;gap:8px"><input id="rInn" inputmode="numeric" style="min-width:0" placeholder="5040180567"><button type="button" id="rInnBtn" class="btn btn-ghost btn-sm" style="white-space:nowrap" onclick="innLookupFlow('reg')">🔍 ${T('Найти по ИНН')}</button></div><div class="err">${T('Введите ИНН: 10 цифр для ООО или 12 для ИП')}</div></div>
-        </div>
+        <div class="field"><label class="fl" for="rInn">${T('ИНН (10 или 12 цифр)')}</label>
+            <div style="display:flex;gap:8px"><input id="rInn" inputmode="numeric" style="flex:1;min-width:150px;width:100%" placeholder="5040180567"><button type="button" id="rInnBtn" class="btn btn-ghost btn-sm" style="white-space:nowrap;flex-shrink:0" onclick="innLookupFlow('reg')">🔍 ${T('Найти по ИНН')}</button></div><div class="err">${T('Введите ИНН: 10 цифр для ООО или 12 для ИП')}</div></div>
         <div class="field"><label class="fl" for="rCompany">${T('Название компании')}</label><input id="rCompany" placeholder="${T('ИП Иванов / ООО «Ромашка»')}"><div class="err">${T('Укажите название компании')}</div></div>
         <div class="frow">
           <div class="field"><label class="fl" for="rOgrn">${T('ОГРН / ОГРНИП')}</label><input id="rOgrn" inputmode="numeric" placeholder="1225000087366"><div class="err">${T('ОГРН — 13 цифр, ОГРНИП — 15 цифр')}</div></div>
@@ -3256,11 +3254,13 @@ function bindAuthNew(){
       if(role==='seller'){
         legal=(document.getElementById('rLegal')||{value:'ИП'}).value;
         company=(document.getElementById('rCompany')||{value:''}).value.trim();
-        inn=(document.getElementById('rInn')||{value:''}).value.trim();
+        const innInput=document.getElementById('rInn');
+        const innVal=(innInput?innInput.value:'').replace(/\D/g,'');
+        inn=innVal;
         ogrn=(document.getElementById('rOgrn')||{value:''}).value.replace(/\D/g,'');
         addr=(document.getElementById('rAddr')||{value:''}).value.trim();
         mark('rCompany',!!company);
-        mark('rInn',/^\d{10}(|\d{2})$/.test(inn));
+        mark('rInn',innVal.length===10||innVal.length===12);
       }
       document.getElementById('regAgreeErr').style.display=ag.checked?'none':'block';
       if(!ag.checked) ok=false;
@@ -3758,7 +3758,7 @@ function profileBody(u,pr){
       <select id="prLegal"><option value="ooo" ${d.legal==='ooo'?'selected':''}>ООО — юридическое лицо</option><option value="ip" ${d.legal==='ip'?'selected':''}>ИП — индивидуальный предприниматель</option><option value="self" ${self?'selected':''}>Самозанятый (НПД)</option></select></div>
     <div class="field"><label class="fl" for="prEntity">Наименование юрлица / ФИО</label><input id="prEntity" value="${esc(d.entity||'')}" placeholder="ООО «Ромашка» или Иванов Иван Иванович"><div class="err">Укажите наименование или ФИО</div></div>
     <div class="frow">
-      <div class="field"><label class="fl" for="prInn">ИНН (10 цифр для ООО, 12 — для ИП и самозанятого)</label><div style="display:flex;gap:8px"><input id="prInn" inputmode="numeric" style="min-width:0" value="${esc(d.inn||'')}" placeholder="7701234567"><button type="button" id="prInnBtn" class="btn btn-ghost btn-sm" style="white-space:nowrap" onclick="innLookupFlow('profile')">🔍 Найти по ИНН</button></div><div class="err">ИНН — 10 или 12 цифр</div></div>
+      <div class="field"><label class="fl" for="prInn">ИНН (10 цифр для ООО, 12 — для ИП и самозанятого)</label><div style="display:flex;gap:8px"><input id="prInn" inputmode="numeric" style="flex:1;min-width:150px;width:100%" value="${esc(d.inn||'')}" placeholder="7701234567"><button type="button" id="prInnBtn" class="btn btn-ghost btn-sm" style="white-space:nowrap;flex-shrink:0" onclick="innLookupFlow('profile')">🔍 Найти по ИНН</button></div><div class="err">ИНН — 10 или 12 цифр</div></div>
       <div class="field"><label class="fl" for="prOgrn">${self?'ОГРНИП (для самозанятого не требуется)':'ОГРН — 13 цифр / ОГРНИП — 15 цифр'}</label><input id="prOgrn" inputmode="numeric" value="${esc(d.ogrn||'')}" ${self?'disabled placeholder="не требуется"':''}><div class="err">ОГРН — 13 цифр, ОГРНИП — 15 цифр</div></div>
     </div>
     <div class="field"><label class="fl" for="prAddr">Юридический адрес</label><input id="prAddr" value="${esc(d.addr||'')}" placeholder="г. Москва, ул. Ленина, 1, офис 10"><div class="err">Укажите юридический адрес</div></div>
